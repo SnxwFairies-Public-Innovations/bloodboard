@@ -25,10 +25,18 @@ Open `http://127.0.0.1:8080`, paste your `BLOODBOARD_API_TOKEN` in the top bar, 
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BLOODBOARD_HOST` | `127.0.0.1` | IPv4 bind address |
-| `BLOODBOARD_PORT` | `8080` | TCP port |
+| `BLOODBOARD_HOST` | `0.0.0.0` | IPv4 bind address (Cloud Run ready) |
+| `PORT` | *(falls back to `BLOODBOARD_PORT`)* | Primary TCP port (Cloud Run standard) |
+| `BLOODBOARD_PORT` | `8080` | Fallback TCP port when `PORT` is unset |
 | `BLOODBOARD_API_TOKEN` | `bloodboard-dev-token` | Bearer token required for all `/v1/*` routes |
 | `BLOODBOARD_SEED_DEMO` | `1` | Set to `0` to start with an empty store |
+
+### Cloud Run / Docker
+
+```bash
+docker build -t bloodboard .
+docker run --rm -p 8080:8080 -e BLOODBOARD_API_TOKEN=change-me bloodboard
+```
 
 ---
 

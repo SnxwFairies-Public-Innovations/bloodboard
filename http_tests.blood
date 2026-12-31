@@ -11,7 +11,7 @@ priv fn authed_req(method: str, path: str, body: str) -> HttpRequest {
     }
 }
 
-test "http: GET / serves embedded dark dashboard HTML" {
+test "http: GET / serves embedded v2 obsidian dashboard HTML" {
     provide { OpsClock.Fixed, Store.Memory(MemoryState.new()) } {
         let resp = handle_request(HttpRequest {
             method: "GET",
@@ -23,7 +23,23 @@ test "http: GET / serves embedded dark dashboard HTML" {
         assert resp.content_type.starts_with("text/html")
         assert resp.body.contains("bloodboard")
         assert resp.body.contains("https://snxwboard.app")
+        assert resp.body.contains("https://github.com/SnxwFairies-Public-Innovations/bloodboard")
+        assert resp.body.contains("data:image/svg+xml")
+        assert resp.body.contains("Median API Latency")
+        assert resp.body.contains("409 Conflict")
+        assert resp.body.contains("#0B0F17")
+        assert !resp.body.contains("https://cdn.")
+        assert !resp.body.contains("fonts.googleapis.com")
     }
+}
+
+test "server: resolve_bind_port honors PORT then BLOODBOARD_PORT then 8080" {
+    assert resolve_bind_port(.Some("9090"), .Some("7070")) == 9090
+    assert resolve_bind_port(.Some("  "), .Some("7070")) == 7070
+    assert resolve_bind_port(.Some("invalid"), .Some("7070")) == 7070
+    assert resolve_bind_port(.None, .Some("7070")) == 7070
+    assert resolve_bind_port(.None, .Some("0")) == 8080
+    assert resolve_bind_port(.None, .None) == 8080
 }
 
 test "http: GET /health is public and returns ok JSON" {

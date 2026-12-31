@@ -1,9 +1,28 @@
 namespace bloodboard
 
-const DEFAULT_HOST: str = "127.0.0.1"
+const DEFAULT_HOST: str = "0.0.0.0"
 const DEFAULT_PORT: u16 = 8080
 const DEFAULT_TOKEN: str = "bloodboard-dev-token"
 const MAX_REQUEST_BYTES: u64 = 1_048_576
+
+/// Resolve listening port with Cloud Run precedence: PORT -> BLOODBOARD_PORT -> 8080.
+pub fn resolve_bind_port(port_env: Option<str>, bloodboard_port_env: Option<str>) -> u16 {
+    if port_env is .Some(p) {
+        let trimmed = p.trim()
+        if !trimmed.is_empty() {
+            let n = std.num.parse_u16(trimmed) ?? 0
+            if n > 0 { return n }
+        }
+    }
+    if bloodboard_port_env is .Some(bp) {
+        let trimmed = bp.trim()
+        if !trimmed.is_empty() {
+            let n = std.num.parse_u16(trimmed) ?? 0
+            if n > 0 { return n }
+        }
+    }
+    DEFAULT_PORT
+}
 
 priv fn read_full_http_request(fd: std.os.Fd) -> Option<str> needs { std.sys.Net } {
     let buf = std.bytes.Bytes.with_capacity(4096)
@@ -49,10 +68,7 @@ priv fn serve_connection(move fd: std.os.Fd, api_token: str) needs { std.sys.Net
 
 pub fn run_server() -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio, Store, OpsClock } {
     let host = std.sys.Env.var("BLOODBOARD_HOST") ?? DEFAULT_HOST
-    let port: u16 = match std.sys.Env.var("BLOODBOARD_PORT") {
-        .Some(p) => std.num.parse_u16(p) ?? DEFAULT_PORT,
-        .None => DEFAULT_PORT,
-    }
+    let port = resolve_bind_port(std.sys.Env.var("PORT"), std.sys.Env.var("BLOODBOARD_PORT"))
     let api_token = std.sys.Env.var("BLOODBOARD_API_TOKEN") ?? DEFAULT_TOKEN
 
     let seed_demo = std.sys.Env.var("BLOODBOARD_SEED_DEMO") ?? "1"
@@ -76,7 +92,7 @@ pub fn run_server() -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio, Store
     defer std.sys.Net.close_quiet(move listener)
 
     let bound_port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => port }
-    let banner = "bloodboard v0.1.0 listening on http://$host:$bound_port (API auth: Bearer BLOODBOARD_API_TOKEN)\n"
+    let banner = "bloodboard v0.2.0 listening on http://$host:$bound_port (env: PORT/BLOODBOARD_PORT, auth: Bearer BLOODBOARD_API_TOKEN)\n"
     std.sys.Stdio.write_out(banner) catch {
         std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("bloodboard: banner write failed: ${kind.message()}")
     }

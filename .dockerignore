@@ -1,0 +1,9 @@
+.git
+.blood
+*.o
+*.obj
+bloodboard
+bloodboard-min
+assets
+README.md
+LICENSE

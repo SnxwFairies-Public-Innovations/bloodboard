@@ -10,6 +10,7 @@ RUN apt-get update \
         ca-certificates \
         clang \
         curl \
+        git \
         libc6-dev \
         tar \
     && rm -rf /var/lib/apt/lists/*
@@ -21,7 +22,7 @@ RUN curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_V
 WORKDIR /src
 COPY package.blood package.lock *.blood ./
 
-RUN blood build --release --opt z --lto full -o /build/bloodboard
+RUN mkdir -p /build && blood build --release --opt z --lto full -o /build/bloodboard
 
 FROM debian:bookworm-slim AS runtime
 

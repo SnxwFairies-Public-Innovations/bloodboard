@@ -1,0 +1,6 @@
+Package {
+    name: "bloodboard"
+    version: "0.1.0"
+    entry: "bloodboard.main"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

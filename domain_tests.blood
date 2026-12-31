@@ -1,0 +1,235 @@
+namespace bloodboard
+
+// --- Formal state-machine model checking via Blood's built-in verify package ---
+
+@derive(Copy, Eq, Ord, Hash, Show)
+struct ApprovalModelState {
+    status: ApprovalStatus,
+    decisions: u64,
+    double_decision_blocked: bool,
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum ApprovalModelAction {
+    Approve,
+    Reject,
+}
+
+@derive(Copy)
+struct ApprovalModel {}
+
+impl verify.Model<ApprovalModelState, ApprovalModelAction> for ApprovalModel {
+    fn init(_m: ApprovalModel, mut out: Vec<ApprovalModelState>) {
+        out.push(ApprovalModelState {
+            status: .Pending,
+            decisions: 0,
+            double_decision_blocked: false,
+        })
+    }
+
+    fn actions(_m: ApprovalModel, _s: ApprovalModelState, mut out: Vec<ApprovalModelAction>) {
+        out.push(.Approve)
+        out.push(.Reject)
+    }
+
+    fn step(_m: ApprovalModel, s: ApprovalModelState, a: ApprovalModelAction) -> Option<ApprovalModelState> {
+        let dec = match a {
+            .Approve => ApprovalDecision.Approve,
+            .Reject => ApprovalDecision.Reject,
+        }
+        match decide_approval_status(s.status, dec) {
+            .Ok(next) => .Some(ApprovalModelState {
+                status: next,
+                decisions: s.decisions + 1,
+                double_decision_blocked: s.double_decision_blocked,
+            }),
+            .Err(_) => .Some(ApprovalModelState {
+                status: s.status,
+                decisions: s.decisions,
+                double_decision_blocked: true,
+            }),
+        }
+    }
+
+    fn check(_m: ApprovalModel, s: ApprovalModelState, mut broken: Vec<verify.FailureId>) {
+        // Invariant 1: at most one decision may ever succeed.
+        if s.decisions > 1 {
+            broken.push(verify.FailureId.invariant("approval", .Custom("double_decision_succeeded")))
+        }
+        // Invariant 2: pending implies zero decisions.
+        if (s.status is .Pending) && s.decisions != 0 {
+            broken.push(verify.FailureId.invariant("approval", .Custom("pending_has_decision")))
+        }
+        // Invariant 3: decided implies exactly one decision.
+        if s.status.is_decided() && s.decisions != 1 {
+            broken.push(verify.FailureId.invariant("approval", .Custom("decided_count_mismatch")))
+        }
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+struct RunModelState {
+    status: RunStatus,
+    steps: u64,
+    exited_terminal: bool,
+    skipped_running: bool,
+}
+
+@derive(Copy)
+struct RunModel {}
+
+impl verify.Model<RunModelState, RunStatus> for RunModel {
+    fn init(_m: RunModel, mut out: Vec<RunModelState>) {
+        out.push(RunModelState {
+            status: .Queued,
+            steps: 0,
+            exited_terminal: false,
+            skipped_running: false,
+        })
+    }
+
+    fn actions(_m: RunModel, _s: RunModelState, mut out: Vec<RunStatus>) {
+        out.push(.Queued)
+        out.push(.Running)
+        out.push(.WaitingApproval)
+        out.push(.Succeeded)
+        out.push(.Failed)
+        out.push(.Cancelled)
+    }
+
+    fn step(_m: RunModel, s: RunModelState, target: RunStatus) -> Option<RunModelState> {
+        if s.steps >= 5 { return .None }
+        match transition_run(s.status, target) {
+            .Ok(next) => {
+                let exited = s.status.is_terminal()
+                let skipped = (s.status is .Queued) && (target is .Succeeded | .Failed | .WaitingApproval)
+                .Some(RunModelState {
+                    status: next,
+                    steps: s.steps + 1,
+                    exited_terminal: s.exited_terminal || exited,
+                    skipped_running: s.skipped_running || skipped,
+                })
+            }
+            .Err(_) => .None,
+        }
+    }
+
+    fn check(_m: RunModel, s: RunModelState, mut broken: Vec<verify.FailureId>) {
+        if s.exited_terminal {
+            broken.push(verify.FailureId.invariant("run", .Custom("transition_from_terminal_state")))
+        }
+        if s.skipped_running {
+            broken.push(verify.FailureId.invariant("run", .Custom("queued_bypassed_running")))
+        }
+    }
+}
+
+test "model check: approval state machine prevents double-decision" {
+    let sp = verify.spec<ApprovalModel, ApprovalModelState, ApprovalModelAction>(ApprovalModel {})
+    let space = sp.explore(verify.ExploreOptions {
+        name: "approval_no_double_decision",
+        max_states: .Some(64),
+        max_depth: .Some(8),
+    })
+    assert space.is_exhausted()
+    assert space.states_len() >= 5
+}
+
+test "model check: run lifecycle enforces valid transitions only" {
+    let sp = verify.spec<RunModel, RunModelState, RunStatus>(RunModel {})
+    let space = sp.explore(verify.ExploreOptions {
+        name: "run_lifecycle_valid_transitions",
+        max_states: .Some(256),
+        max_depth: .Some(6),
+    })
+    assert space.is_exhausted()
+    assert space.states_len() >= 6
+}
+
+test "property: decided approval rejects all subsequent decisions" {
+    verify.property(verify.TrialOptions { seed: 42, trials: 200, name: "approval_immutable" }) { mut t =>
+        let first = if t.pick(2) == 0 { ApprovalDecision.Approve } else { ApprovalDecision.Reject }
+        let second = if t.pick(2) == 0 { ApprovalDecision.Approve } else { ApprovalDecision.Reject }
+        let s1 = match decide_approval_status(.Pending, first) {
+            .Ok(s) => s,
+            .Err(_) => return false,
+        }
+        let r2 = decide_approval_status(s1, second)
+        (r2 is .Err(.AlreadyDecided { .. })) && s1.is_decided()
+    }
+}
+
+test "property: terminal run statuses reject every outgoing transition" {
+    verify.property(verify.TrialOptions { seed: 99, trials: 200, name: "run_terminal_absorbing" }) { mut t =>
+        let terminals: [RunStatus; 3] = [.Succeeded, .Failed, .Cancelled]
+        let all: [RunStatus; 6] = [.Queued, .Running, .WaitingApproval, .Succeeded, .Failed, .Cancelled]
+        let from = terminals[t.pick(3)]
+        let to = all[t.pick(6)]
+        !can_transition_run(from, to) && (transition_run(from, to) is .Err(.InvalidTransition { .. }))
+    }
+}
+
+test "store: deterministic run, approval, event, and KPI lifecycle" {
+    provide { OpsClock.Fixed, Store.Memory(MemoryState.new()) } {
+        let now = OpsClock.now_rfc3339()
+        assert now == "2026-12-31T12:00:00Z"
+
+        let r = Store.create_run(NewRun {
+            project: "alpha",
+            agent: "worker-1",
+            branch: "feat/x",
+            status: .Running,
+            summary: "deploying",
+        }, now)?
+        assert r.id == "run-1"
+        assert r.created_at == now
+
+        let ap = Store.create_approval(NewApproval {
+            run_id: r.id.clone(),
+            title: "Ship prod",
+            requested_by: "worker-1",
+            risk: "high",
+        }, now)?
+        assert ap.id == "apr-1"
+        assert ap.status is .Pending
+
+        let s_before = Store.summary()
+        assert s_before.runs_total == 1
+        assert s_before.runs_waiting_approval == 1
+        assert s_before.approvals_pending == 1
+
+        let decided = Store.decide_approval(ap.id, DecideApproval {
+            decision: .Approve,
+            actor: "alice",
+            note: .Some("lgtm"),
+        }, now)?
+        assert decided.status is .Approved
+        assert decided.decided_by == .Some("alice")
+
+        // Second decision must fail with AlreadyDecided.
+        let double_res = try Store.decide_approval(ap.id, DecideApproval {
+            decision: .Reject,
+            actor: "bob",
+            note: .None,
+        }, now)
+        assert double_res is .Err(.AlreadyDecided { .. })
+
+        let s_after = Store.summary()
+        assert s_after.runs_running == 1
+        assert s_after.approvals_pending == 0
+        assert s_after.approvals_approved == 1
+        assert s_after.approvals_rejected == 0
+    }
+}
+
+test "store: rejects approval for unknown run" {
+    provide { OpsClock.Fixed, Store.Memory(MemoryState.new()) } {
+        let res = try Store.create_approval(NewApproval {
+            run_id: "run-missing",
+            title: "Nope",
+            requested_by: "bot",
+            risk: "low",
+        }, OpsClock.now_rfc3339())
+        assert res is .Err(.NotFound { .. })
+    }
+}

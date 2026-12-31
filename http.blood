@@ -1,0 +1,354 @@
+namespace bloodboard
+
+pub struct HttpRequest {
+    pub method: str,
+    pub path: str,
+    pub authorization: Option<str>,
+    pub body: str,
+}
+
+pub struct HttpResponse {
+    pub status: u16,
+    pub reason: str,
+    pub content_type: str,
+    pub body: str,
+}
+
+pub fn HttpResponse.ok_json(body: str) -> HttpResponse {
+    HttpResponse { status: 200, reason: "OK", content_type: "application/json; charset=utf-8", body: body.clone() }
+}
+
+pub fn HttpResponse.created_json(body: str) -> HttpResponse {
+    HttpResponse { status: 201, reason: "Created", content_type: "application/json; charset=utf-8", body: body.clone() }
+}
+
+pub fn HttpResponse.ok_html(body: str) -> HttpResponse {
+    HttpResponse { status: 200, reason: "OK", content_type: "text/html; charset=utf-8", body: body.clone() }
+}
+
+pub fn HttpResponse.error_json(status: u16, reason: str, message: str) -> HttpResponse {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("error", message)
+    w.end_object()
+    HttpResponse { status, reason: reason.clone(), content_type: "application/json; charset=utf-8", body: w.finish() }
+}
+
+pub fn HttpResponse.no_content() -> HttpResponse {
+    HttpResponse { status: 204, reason: "No Content", content_type: "text/plain; charset=utf-8", body: "" }
+}
+
+pub fn encode_http_response(resp: HttpResponse, keep_alive: bool) -> str {
+    let conn = if keep_alive { "keep-alive" } else { "close" }
+    let out = std.bytes.Bytes.with_capacity(resp.body.len() + 256)
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(resp.status.to_u64())
+    out.push_byte(' ')
+    out.push_str(resp.reason)
+    out.push_str("\r\nContent-Type: ")
+    out.push_str(resp.content_type)
+    out.push_str("\r\nContent-Length: ")
+    out.push_u64(resp.body.len())
+    out.push_str("\r\nConnection: ")
+    out.push_str(conn)
+    out.push_str("\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n")
+    out.push_str(resp.body)
+    out.to_str() ?? ""
+}
+
+/// Constant-time string comparison for Bearer API tokens.
+pub fn ct_eq_str(a: str, b: str) -> bool {
+    let max_len = if a.len() > b.len() { a.len() } else { b.len() }
+    let diff: u8 = if a.len() == b.len() { 0 } else { 1 }
+    for i in 0..max_len {
+        let ba: u8 = if i < a.len() { a.byte(i) } else { 0 }
+        let bb: u8 = if i < b.len() { b.byte(i) } else { 0 }
+        diff |= ba ^ bb
+    }
+    diff == 0
+}
+
+pub fn is_authorized(auth_header: Option<str>, api_token: str) -> bool {
+    let .Some(h) = auth_header else { return false }
+    let trimmed = h.trim()
+    if trimmed.len() < 7 { return false }
+    let scheme = trimmed[0..7]
+    if !std.text.eq_ignore_ascii_case(scheme, "bearer ") { return false }
+    let token = trimmed[7..].trim()
+    ct_eq_str(token, api_token)
+}
+
+/// Parse raw HTTP/1.1 request bytes into an HttpRequest.
+pub fn parse_http_request(raw: str) -> Result<HttpRequest, str> {
+    let hdr_end = raw.find("\r\n\r\n") catch { NotFound => return .Err("incomplete headers") }
+    let head = raw[0..hdr_end]
+    let body = raw[(hdr_end + 4)..]
+    let lines = head.lines()
+    if lines.len() == 0 { return .Err("empty request") }
+    let parts = lines[0].trim().split(" ")
+    if parts.len() < 2 { return .Err("malformed request line") }
+    let method = parts[0].trim()
+    let target = parts[1].trim()
+    let path = try {
+        let q = target.find("?")?
+        target[0..q].clone()
+    } catch { NotFound => target.clone() }
+
+    let auth: Option<str> = .None
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let colon = line.find(":") catch { NotFound => continue }
+        let key = line[0..colon].trim()
+        let val = line[(colon + 1)..].trim()
+        if std.text.eq_ignore_ascii_case(key, "authorization") {
+            auth = .Some(val)
+        }
+    }
+    .Ok(HttpRequest { method: method.clone(), path, authorization: auth, body: body.clone() })
+}
+
+/// Read Content-Length header value from an HTTP head section (defaults to 0).
+pub fn parse_content_length(head: str) -> u64 {
+    let lines = head.lines()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let colon = line.find(":") catch { NotFound => continue }
+        let key = line[0..colon].trim()
+        if std.text.eq_ignore_ascii_case(key, "content-length") {
+            let val = line[(colon + 1)..].trim()
+            return std.num.parse_u64(val) ?? 0
+        }
+    }
+    0
+}
+
+priv fn write_opt_str_field(mut w: std.json.Writer, name: str, v: Option<str>) {
+    match v {
+        .Some(s) => w.field_str(name, s),
+        .None => w.field_null(name),
+    }
+}
+
+priv fn write_run_json(mut w: std.json.Writer, r: Run) {
+    w.begin_object()
+    w.field_str("id", r.id)
+    w.field_str("project", r.project)
+    w.field_str("agent", r.agent)
+    w.field_str("branch", r.branch)
+    w.field_str("status", r.status.as_str())
+    w.field_str("summary", r.summary)
+    w.field_str("created_at", r.created_at)
+    w.field_str("updated_at", r.updated_at)
+    w.end_object()
+}
+
+priv fn write_approval_json(mut w: std.json.Writer, a: Approval) {
+    w.begin_object()
+    w.field_str("id", a.id)
+    w.field_str("run_id", a.run_id)
+    w.field_str("title", a.title)
+    w.field_str("requested_by", a.requested_by)
+    w.field_str("risk", a.risk)
+    w.field_str("status", a.status.as_str())
+    write_opt_str_field(mut w, "decided_by", a.decided_by)
+    write_opt_str_field(mut w, "decision_note", a.decision_note)
+    w.field_str("created_at", a.created_at)
+    write_opt_str_field(mut w, "decided_at", a.decided_at)
+    w.end_object()
+}
+
+priv fn write_event_json(mut w: std.json.Writer, ev: OpsEvent) {
+    w.begin_object()
+    w.field_str("id", ev.id)
+    w.field_str("source", ev.source)
+    w.field_str("kind", ev.kind)
+    w.field_str("level", ev.level.as_str())
+    w.field_str("message", ev.message)
+    write_opt_str_field(mut w, "run_id", ev.run_id)
+    w.field_str("created_at", ev.created_at)
+    w.end_object()
+}
+
+priv fn encode_summary_json(s: Summary) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("runs")
+    w.begin_object()
+    w.field_u64("total", s.runs_total)
+    w.field_u64("queued", s.runs_queued)
+    w.field_u64("running", s.runs_running)
+    w.field_u64("waiting_approval", s.runs_waiting_approval)
+    w.field_u64("succeeded", s.runs_succeeded)
+    w.field_u64("failed", s.runs_failed)
+    w.field_u64("cancelled", s.runs_cancelled)
+    w.end_object()
+    w.key("approvals")
+    w.begin_object()
+    w.field_u64("total", s.approvals_total)
+    w.field_u64("pending", s.approvals_pending)
+    w.field_u64("approved", s.approvals_approved)
+    w.field_u64("rejected", s.approvals_rejected)
+    w.end_object()
+    w.key("events")
+    w.begin_object()
+    w.field_u64("total", s.events_total)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn domain_error_response(err: DomainError) -> HttpResponse {
+    match err {
+        .NotFound { entity, id } => HttpResponse.error_json(404, "Not Found", "$entity not found: $id"),
+        .InvalidInput { message } => HttpResponse.error_json(400, "Bad Request", message),
+        .InvalidTransition { from, to } => HttpResponse.error_json(409, "Conflict", "invalid transition from $from to $to"),
+        .AlreadyDecided { current } => HttpResponse.error_json(409, "Conflict", "approval already decided: $current"),
+    }
+}
+
+priv fn extract_approval_decide_id(path: str) -> Option<str> {
+    let prefix = "/v1/approvals/"
+    let suffix = "/decide"
+    if !path.starts_with(prefix) || !path.ends_with(suffix) { return .None }
+    if path.len() <= prefix.len() + suffix.len() { return .None }
+    let id = path[prefix.len()..(path.len() - suffix.len())]
+    if id.contains("/") || id.is_empty() { return .None }
+    .Some(id.clone())
+}
+
+/// Core route dispatcher using Store and OpsClock typed effects.
+pub fn handle_request(req: HttpRequest, api_token: str) -> HttpResponse needs { Store, OpsClock } {
+    if req.method == "OPTIONS" {
+        return HttpResponse.no_content()
+    }
+
+    // Public routes: dashboard UI and liveness health probe.
+    if req.method == "GET" && req.path == "/" {
+        return HttpResponse.ok_html(dashboard_html())
+    }
+    if req.method == "GET" && req.path == "/health" {
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("status", "ok")
+        w.field_str("service", "bloodboard")
+        w.field_str("version", "0.1.0")
+        w.field_str("timestamp", OpsClock.now_rfc3339())
+        w.end_object()
+        return HttpResponse.ok_json(w.finish())
+    }
+
+    // All /v1/* endpoints require Bearer API token auth.
+    if req.path.starts_with("/v1/") {
+        if !is_authorized(req.authorization, api_token) {
+            return HttpResponse.error_json(401, "Unauthorized", "missing or invalid Bearer API token")
+        }
+    }
+
+    if req.method == "GET" && req.path == "/v1/summary" {
+        return HttpResponse.ok_json(encode_summary_json(Store.summary()))
+    }
+
+    if req.method == "GET" && req.path == "/v1/runs" {
+        let runs = Store.list_runs()
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.key("runs")
+        w.begin_array()
+        for r in runs { write_run_json(mut w, r) }
+        w.end_array()
+        w.end_object()
+        return HttpResponse.ok_json(w.finish())
+    }
+
+    if req.method == "POST" && req.path == "/v1/runs" {
+        let c = std.json.Cursor.new(req.body)
+        let project = try { c.str_or("project", "")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let agent = try { c.str_or("agent", "")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let branch = try { c.str_or("branch", "main")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let raw_status = try { c.str_or("status", "queued")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let summary = try { c.str_or("summary", "")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let .Some(status) = RunStatus.parse(raw_status) else {
+            return HttpResponse.error_json(400, "Bad Request", "invalid run status: $raw_status")
+        }
+        let created = try {
+            Store.create_run(NewRun { project, agent, branch, status, summary }, OpsClock.now_rfc3339())?
+        } catch { e => return domain_error_response(e) }
+        let w = std.json.Writer.new()
+        write_run_json(mut w, created)
+        return HttpResponse.created_json(w.finish())
+    }
+
+    if req.method == "GET" && req.path == "/v1/approvals" {
+        let approvals = Store.list_approvals()
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.key("approvals")
+        w.begin_array()
+        for a in approvals { write_approval_json(mut w, a) }
+        w.end_array()
+        w.end_object()
+        return HttpResponse.ok_json(w.finish())
+    }
+
+    if req.method == "POST" && req.path == "/v1/approvals" {
+        let c = std.json.Cursor.new(req.body)
+        let run_id = try { c.str_or("run_id", "")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let title = try { c.str_or("title", "")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let requested_by = try { c.str_or("requested_by", "agent")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let risk = try { c.str_or("risk", "medium")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let created = try {
+            Store.create_approval(NewApproval { run_id, title, requested_by, risk }, OpsClock.now_rfc3339())?
+        } catch { e => return domain_error_response(e) }
+        let w = std.json.Writer.new()
+        write_approval_json(mut w, created)
+        return HttpResponse.created_json(w.finish())
+    }
+
+    if req.method == "POST" && extract_approval_decide_id(req.path) is .Some(ap_id) {
+        let c = std.json.Cursor.new(req.body)
+        let raw_dec = try { c.str_or("decision", "")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let actor = try { c.str_or("actor", "operator")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let note = try { c.opt_str("note")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let .Some(decision) = ApprovalDecision.parse(raw_dec) else {
+            return HttpResponse.error_json(400, "Bad Request", "decision must be 'approve' or 'reject'")
+        }
+        let updated = try {
+            Store.decide_approval(ap_id, DecideApproval { decision, actor, note }, OpsClock.now_rfc3339())?
+        } catch { e => return domain_error_response(e) }
+        let w = std.json.Writer.new()
+        write_approval_json(mut w, updated)
+        return HttpResponse.ok_json(w.finish())
+    }
+
+    if req.method == "GET" && req.path == "/v1/ops/events" {
+        let events = Store.list_events()
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.key("events")
+        w.begin_array()
+        for ev in events { write_event_json(mut w, ev) }
+        w.end_array()
+        w.end_object()
+        return HttpResponse.ok_json(w.finish())
+    }
+
+    if req.method == "POST" && req.path == "/v1/ops/events" {
+        let c = std.json.Cursor.new(req.body)
+        let source = try { c.str_or("source", "ops")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let kind = try { c.str_or("kind", "event.recorded")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let raw_level = try { c.str_or("level", "info")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let message = try { c.str_or("message", "")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let run_id = try { c.opt_str("run_id")? } catch { std.json.Bad { .. } => return HttpResponse.error_json(400, "Bad Request", "invalid JSON payload") }
+        let .Some(level) = EventLevel.parse(raw_level) else {
+            return HttpResponse.error_json(400, "Bad Request", "invalid level: $raw_level")
+        }
+        let created = try {
+            Store.create_event(NewEvent { source, kind, level, message, run_id }, OpsClock.now_rfc3339())?
+        } catch { e => return domain_error_response(e) }
+        let w = std.json.Writer.new()
+        write_event_json(mut w, created)
+        return HttpResponse.created_json(w.finish())
+    }
+
+    HttpResponse.error_json(404, "Not Found", "route not found: ${req.method} ${req.path}")
+}

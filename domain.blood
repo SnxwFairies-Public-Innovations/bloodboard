@@ -1,0 +1,247 @@
+namespace bloodboard
+
+/// Lifecycle status for an AI agent or deploy execution run.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum RunStatus {
+    Queued,
+    Running,
+    WaitingApproval,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+pub fn RunStatus.as_str(s: RunStatus) -> str {
+    match s {
+        .Queued => "queued",
+        .Running => "running",
+        .WaitingApproval => "waiting_approval",
+        .Succeeded => "succeeded",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+    }
+}
+
+pub fn RunStatus.parse(raw: str) -> Option<RunStatus> {
+    match raw {
+        "queued" => .Some(.Queued),
+        "running" => .Some(.Running),
+        "waiting_approval" => .Some(.WaitingApproval),
+        "succeeded" => .Some(.Succeeded),
+        "failed" => .Some(.Failed),
+        "cancelled" => .Some(.Cancelled),
+        _ => .None,
+    }
+}
+
+pub fn RunStatus.is_terminal(s: RunStatus) -> bool {
+    match s {
+        .Succeeded | .Failed | .Cancelled => true,
+        .Queued | .Running | .WaitingApproval => false,
+    }
+}
+
+/// Pure, canonical run lifecycle transition table.
+/// - Queued -> Running | Cancelled
+/// - Running -> WaitingApproval | Succeeded | Failed | Cancelled
+/// - WaitingApproval -> Running | Failed | Cancelled
+/// - Terminal states (Succeeded, Failed, Cancelled) -> none
+pub fn can_transition_run(from: RunStatus, to: RunStatus) -> bool {
+    if from.is_terminal() { return false }
+    match from {
+        .Queued => to is .Running | .Cancelled,
+        .Running => to is .WaitingApproval | .Succeeded | .Failed | .Cancelled,
+        .WaitingApproval => to is .Running | .Failed | .Cancelled,
+        .Succeeded | .Failed | .Cancelled => false,
+    }
+}
+
+pub fn transition_run(from: RunStatus, to: RunStatus) -> Result<RunStatus, DomainError> {
+    if can_transition_run(from, to) {
+        .Ok(to)
+    } else {
+        .Err(.InvalidTransition {
+            from: from.as_str(),
+            to: to.as_str(),
+        })
+    }
+}
+
+/// Approval state-machine status. Once Approved or Rejected, it is immutable.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ApprovalStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+pub fn ApprovalStatus.as_str(s: ApprovalStatus) -> str {
+    match s {
+        .Pending => "pending",
+        .Approved => "approved",
+        .Rejected => "rejected",
+    }
+}
+
+pub fn ApprovalStatus.is_decided(s: ApprovalStatus) -> bool {
+    match s {
+        .Pending => false,
+        .Approved | .Rejected => true,
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ApprovalDecision {
+    Approve,
+    Reject,
+}
+
+pub fn ApprovalDecision.as_str(d: ApprovalDecision) -> str {
+    match d {
+        .Approve => "approve",
+        .Reject => "reject",
+    }
+}
+
+pub fn ApprovalDecision.parse(raw: str) -> Option<ApprovalDecision> {
+    match raw {
+        "approve" | "approved" => .Some(.Approve),
+        "reject" | "rejected" => .Some(.Reject),
+        _ => .None,
+    }
+}
+
+pub fn ApprovalDecision.target_status(d: ApprovalDecision) -> ApprovalStatus {
+    match d {
+        .Approve => .Approved,
+        .Reject => .Rejected,
+    }
+}
+
+/// Pure, canonical approval transition: only Pending can be decided once.
+pub fn decide_approval_status(
+    current: ApprovalStatus,
+    decision: ApprovalDecision,
+) -> Result<ApprovalStatus, DomainError> {
+    if current.is_decided() {
+        return .Err(.AlreadyDecided {
+            current: current.as_str(),
+        })
+    }
+    .Ok(decision.target_status())
+}
+
+/// Severity level for operational events in the live feed.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum EventLevel {
+    Info,
+    Warn,
+    Error,
+    Success,
+}
+
+pub fn EventLevel.as_str(l: EventLevel) -> str {
+    match l {
+        .Info => "info",
+        .Warn => "warn",
+        .Error => "error",
+        .Success => "success",
+    }
+}
+
+pub fn EventLevel.parse(raw: str) -> Option<EventLevel> {
+    match raw {
+        "info" => .Some(.Info),
+        "warn" | "warning" => .Some(.Warn),
+        "error" | "critical" => .Some(.Error),
+        "success" | "ok" => .Some(.Success),
+        _ => .None,
+    }
+}
+
+@derive(Eq, Show)
+pub enum DomainError {
+    NotFound { entity: str, id: str },
+    InvalidInput { message: str },
+    InvalidTransition { from: str, to: str },
+    AlreadyDecided { current: str },
+}
+
+pub struct Run {
+    pub id: str,
+    pub project: str,
+    pub agent: str,
+    pub branch: str,
+    pub status: RunStatus,
+    pub summary: str,
+    pub created_at: str,
+    pub updated_at: str,
+}
+
+pub struct Approval {
+    pub id: str,
+    pub run_id: str,
+    pub title: str,
+    pub requested_by: str,
+    pub risk: str,
+    pub status: ApprovalStatus,
+    pub decided_by: Option<str>,
+    pub decision_note: Option<str>,
+    pub created_at: str,
+    pub decided_at: Option<str>,
+}
+
+pub struct OpsEvent {
+    pub id: str,
+    pub source: str,
+    pub kind: str,
+    pub level: EventLevel,
+    pub message: str,
+    pub run_id: Option<str>,
+    pub created_at: str,
+}
+
+@derive(Eq, Show)
+pub struct Summary {
+    pub runs_total: u64,
+    pub runs_queued: u64,
+    pub runs_running: u64,
+    pub runs_waiting_approval: u64,
+    pub runs_succeeded: u64,
+    pub runs_failed: u64,
+    pub runs_cancelled: u64,
+    pub approvals_total: u64,
+    pub approvals_pending: u64,
+    pub approvals_approved: u64,
+    pub approvals_rejected: u64,
+    pub events_total: u64,
+}
+
+pub struct NewRun {
+    pub project: str,
+    pub agent: str,
+    pub branch: str,
+    pub status: RunStatus,
+    pub summary: str,
+}
+
+pub struct NewApproval {
+    pub run_id: str,
+    pub title: str,
+    pub requested_by: str,
+    pub risk: str,
+}
+
+pub struct DecideApproval {
+    pub decision: ApprovalDecision,
+    pub actor: str,
+    pub note: Option<str>,
+}
+
+pub struct NewEvent {
+    pub source: str,
+    pub kind: str,
+    pub level: EventLevel,
+    pub message: str,
+    pub run_id: Option<str>,
+}

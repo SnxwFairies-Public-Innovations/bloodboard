@@ -1,0 +1,356 @@
+namespace bloodboard
+
+/// Typed clock capability for deterministic unit tests and real UTC timestamps in production.
+pub shareable service OpsClock default OpsClock.Live {
+    fn now_rfc3339() -> str;
+    fn mono_ns() -> u64;
+}
+
+pub layer OpsClock.Live: OpsClock needs { std.sys.Clock } {
+    fn now_rfc3339() -> str {
+        std.time.format_rfc3339(std.sys.Clock.wall())
+    }
+    fn mono_ns() -> u64 {
+        std.sys.Clock.now()
+    }
+}
+
+/// Deterministic clock returning a fixed RFC 3339 timestamp for tests.
+pub layer OpsClock.Fixed: OpsClock {
+    fn now_rfc3339() -> str {
+        "2026-12-31T12:00:00Z"
+    }
+    fn mono_ns() -> u64 {
+        1_000_000
+    }
+}
+
+/// Typed storage capability encapsulating runs, approvals, events, and KPI aggregation.
+pub shareable service Store {
+    fn list_runs() -> Vec<Run>;
+    fn create_run(input: NewRun, now: str) -> Run fails { DomainError };
+    fn list_approvals() -> Vec<Approval>;
+    fn create_approval(input: NewApproval, now: str) -> Approval fails { DomainError };
+    fn decide_approval(id: str, input: DecideApproval, now: str) -> Approval fails { DomainError };
+    fn list_events() -> Vec<OpsEvent>;
+    fn create_event(input: NewEvent, now: str) -> OpsEvent fails { DomainError };
+    fn summary() -> Summary;
+}
+
+/// Thread-safe in-memory state backing Store.Memory.
+pub struct MemoryState {
+    pub runs: Vec<Run> = [],
+    pub approvals: Vec<Approval> = [],
+    pub events: Vec<OpsEvent> = [],
+    pub next_run_id: u64 = 1,
+    pub next_approval_id: u64 = 1,
+    pub next_event_id: u64 = 1,
+}
+
+pub fn MemoryState.new() -> MemoryState {
+    MemoryState {}
+}
+
+pub fn MemoryState.summary(s: MemoryState) -> Summary {
+    let runs_queued: u64 = 0
+    let runs_running: u64 = 0
+    let runs_waiting_approval: u64 = 0
+    let runs_succeeded: u64 = 0
+    let runs_failed: u64 = 0
+    let runs_cancelled: u64 = 0
+    for r in s.runs {
+        match r.status {
+            .Queued => runs_queued += 1,
+            .Running => runs_running += 1,
+            .WaitingApproval => runs_waiting_approval += 1,
+            .Succeeded => runs_succeeded += 1,
+            .Failed => runs_failed += 1,
+            .Cancelled => runs_cancelled += 1,
+        }
+    }
+    let approvals_pending: u64 = 0
+    let approvals_approved: u64 = 0
+    let approvals_rejected: u64 = 0
+    for a in s.approvals {
+        match a.status {
+            .Pending => approvals_pending += 1,
+            .Approved => approvals_approved += 1,
+            .Rejected => approvals_rejected += 1,
+        }
+    }
+    Summary {
+        runs_total: s.runs.len(),
+        runs_queued,
+        runs_running,
+        runs_waiting_approval,
+        runs_succeeded,
+        runs_failed,
+        runs_cancelled,
+        approvals_total: s.approvals.len(),
+        approvals_pending,
+        approvals_approved,
+        approvals_rejected,
+        events_total: s.events.len(),
+    }
+}
+
+priv fn find_run_index(runs: [Run], id: str) -> Option<u64> {
+    for i in 0..runs.len() {
+        if runs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_approval_index(approvals: [Approval], id: str) -> Option<u64> {
+    for i in 0..approvals.len() {
+        if approvals[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn push_event_locked(mut st: MemoryState, input: NewEvent, now: str) -> OpsEvent {
+    let id = "evt-${st.next_event_id}"
+    st.next_event_id += 1
+    let ev = OpsEvent {
+        id: id.clone(),
+        source: input.source.clone(),
+        kind: input.kind.clone(),
+        level: input.level,
+        message: input.message.clone(),
+        run_id: input.run_id.clone(),
+        created_at: now.clone(),
+    }
+    st.events.push(ev.clone())
+    ev
+}
+
+/// Seed realistic demo data for first-boot dashboard experience.
+pub fn seed_demo_data() needs { Store, OpsClock } fails { DomainError } {
+    let now = OpsClock.now_rfc3339()
+    let r1 = Store.create_run(NewRun {
+        project: "snxwboard-edge",
+        agent: "deploy-bot",
+        branch: "main",
+        status: .Succeeded,
+        summary: "Canary rollout to 4 edge regions verified (p99 18ms)",
+    }, now)?
+    let r2 = Store.create_run(NewRun {
+        project: "bloodboard-api",
+        agent: "release-agent",
+        branch: "feat/bloodboard-v1",
+        status: .Running,
+        summary: "Compiling native x86_64 binary and running verify proofs",
+    }, now)?
+    let r3 = Store.create_run(NewRun {
+        project: "billing-worker",
+        agent: "patch-agent",
+        branch: "fix/retry-jitter",
+        status: .WaitingApproval,
+        summary: "Production migration ready — awaiting operator sign-off",
+    }, now)?
+    let r4 = Store.create_run(NewRun {
+        project: "docs-site",
+        agent: "preview-bot",
+        branch: "chore/tokens",
+        status: .Queued,
+        summary: "Queued behind release-agent artifact publish",
+    }, now)?
+    let _ = Store.create_approval(NewApproval {
+        run_id: r3.id.clone(),
+        title: "Promote billing-worker migration #48 to prod",
+        requested_by: "patch-agent",
+        risk: "high",
+    }, now)?
+    let _ = Store.create_approval(NewApproval {
+        run_id: r2.id.clone(),
+        title: "Publish bloodboard v0.1.0 container image",
+        requested_by: "release-agent",
+        risk: "medium",
+    }, now)?
+    let _ = Store.create_event(NewEvent {
+        source: "edge-router",
+        kind: "deploy.promoted",
+        level: .Success,
+        message: "snxwboard-edge live at 100% traffic across global PoPs",
+        run_id: .Some(r1.id),
+    }, now)?
+    let _ = Store.create_event(NewEvent {
+        source: "verify-engine",
+        kind: "proof.passed",
+        level: .Info,
+        message: "Approval & run lifecycle state machines proved invariant-safe",
+        run_id: .Some(r2.id),
+    }, now)?
+    let _ = Store.create_event(NewEvent {
+        source: "policy-gate",
+        kind: "approval.required",
+        level: .Warn,
+        message: "High-risk production schema change requires human approval",
+        run_id: .Some(r3.id),
+    }, now)?
+    let _ = Store.create_event(NewEvent {
+        source: "scheduler",
+        kind: "run.queued",
+        level: .Info,
+        message: "docs-site preview queued in slot #4",
+        run_id: .Some(r4.id),
+    }, now)?
+}
+
+/// Thread-safe, zero-dependency in-memory Store layer using Shared<Mutex<MemoryState>>.
+pub layer Store.Memory(move init: MemoryState): Store {
+    let state: Shared<std.sync.Mutex<MemoryState>> = Shared.new_mutex(move init)
+
+    fn list_runs() -> Vec<Run> {
+        state.with_mutex { mut st => st.runs.clone() }
+    }
+
+    fn create_run(input: NewRun, now: str) -> Run fails { DomainError } {
+        if input.project.trim().is_empty() {
+            fail .InvalidInput { message: "project is required" }
+        }
+        if input.agent.trim().is_empty() {
+            fail .InvalidInput { message: "agent is required" }
+        }
+        state.with_mutex { mut st =>
+            let id = "run-${st.next_run_id}"
+            st.next_run_id += 1
+            let run = Run {
+                id: id.clone(),
+                project: input.project.trim(),
+                agent: input.agent.trim(),
+                branch: if input.branch.trim().is_empty() { "main" } else { input.branch.trim() },
+                status: input.status,
+                summary: input.summary.trim(),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            }
+            st.runs.push(run.clone())
+            let _ = push_event_locked(mut st, NewEvent {
+                source: "runs",
+                kind: "run.created",
+                level: .Info,
+                message: "${run.project} (${run.agent}) entered ${run.status.as_str()}",
+                run_id: .Some(id),
+            }, now)
+            run
+        }
+    }
+
+    fn list_approvals() -> Vec<Approval> {
+        state.with_mutex { mut st => st.approvals.clone() }
+    }
+
+    fn create_approval(input: NewApproval, now: str) -> Approval fails { DomainError } {
+        if input.title.trim().is_empty() {
+            fail .InvalidInput { message: "title is required" }
+        }
+        if input.run_id.trim().is_empty() {
+            fail .InvalidInput { message: "run_id is required" }
+        }
+        state.with_mutex { mut st =>
+            let rid = input.run_id.trim()
+            if find_run_index(st.runs, rid) is .Some(idx) {
+                if st.runs[idx].status is .Running {
+                    let next = transition_run(st.runs[idx].status, .WaitingApproval)
+                    if next is .Ok(ns) {
+                        st.runs[idx].status = ns
+                        st.runs[idx].updated_at = now.clone()
+                    }
+                }
+            } else {
+                fail .NotFound { entity: "run", id: rid }
+            }
+            let id = "apr-${st.next_approval_id}"
+            st.next_approval_id += 1
+            let risk_val = if input.risk.trim().is_empty() { "medium" } else { input.risk.trim() }
+            let actor = if input.requested_by.trim().is_empty() { "agent" } else { input.requested_by.trim() }
+            let ap = Approval {
+                id: id.clone(),
+                run_id: rid,
+                title: input.title.trim(),
+                requested_by: actor,
+                risk: risk_val,
+                status: .Pending,
+                decided_by: .None,
+                decision_note: .None,
+                created_at: now.clone(),
+                decided_at: .None,
+            }
+            st.approvals.push(ap.clone())
+            let _ = push_event_locked(mut st, NewEvent {
+                source: "approvals",
+                kind: "approval.created",
+                level: .Warn,
+                message: "Approval requested: ${ap.title}",
+                run_id: .Some(ap.run_id.clone()),
+            }, now)
+            ap
+        }
+    }
+
+    fn decide_approval(id: str, input: DecideApproval, now: str) -> Approval fails { DomainError } {
+        state.with_mutex { mut st =>
+            let .Some(idx) = find_approval_index(st.approvals, id) else {
+                fail .NotFound { entity: "approval", id: id.clone() }
+            }
+            let cur_status = st.approvals[idx].status
+            let next_status = match decide_approval_status(cur_status, input.decision) {
+                .Ok(s) => s,
+                .Err(e) => fail e,
+            }
+            let actor = if input.actor.trim().is_empty() { "operator" } else { input.actor.trim() }
+            st.approvals[idx].status = next_status
+            st.approvals[idx].decided_by = .Some(actor.clone())
+            st.approvals[idx].decision_note = input.note.clone()
+            st.approvals[idx].decided_at = .Some(now.clone())
+            let updated = st.approvals[idx].clone()
+
+            // Advance the linked run cleanly according to valid state transitions.
+            if find_run_index(st.runs, updated.run_id) is .Some(ridx) {
+                let r_cur = st.runs[ridx].status
+                let target = if next_status is .Approved { RunStatus.Running } else { RunStatus.Cancelled }
+                if can_transition_run(r_cur, target) {
+                    st.runs[ridx].status = target
+                    st.runs[ridx].updated_at = now.clone()
+                }
+            }
+
+            let level = if next_status is .Approved { EventLevel.Success } else { EventLevel.Error }
+            let kind = if next_status is .Approved { "approval.approved" } else { "approval.rejected" }
+            let _ = push_event_locked(mut st, NewEvent {
+                source: "approvals",
+                kind,
+                level,
+                message: "${actor} ${next_status.as_str()} ${updated.id}: ${updated.title}",
+                run_id: .Some(updated.run_id.clone()),
+            }, now)
+            updated
+        }
+    }
+
+    fn list_events() -> Vec<OpsEvent> {
+        state.with_mutex { mut st => st.events.clone() }
+    }
+
+    fn create_event(input: NewEvent, now: str) -> OpsEvent fails { DomainError } {
+        if input.message.trim().is_empty() {
+            fail .InvalidInput { message: "message is required" }
+        }
+        let source = if input.source.trim().is_empty() { "ops" } else { input.source.trim() }
+        let kind = if input.kind.trim().is_empty() { "event.recorded" } else { input.kind.trim() }
+        state.with_mutex { mut st =>
+            push_event_locked(mut st, NewEvent {
+                source,
+                kind,
+                level: input.level,
+                message: input.message.trim(),
+                run_id: input.run_id.clone(),
+            }, now)
+        }
+    }
+
+    fn summary() -> Summary {
+        state.with_mutex { mut st => st.summary() }
+    }
+}

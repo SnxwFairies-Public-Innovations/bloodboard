@@ -1,0 +1,136 @@
+namespace bloodboard
+
+const TEST_TOKEN: str = "secret-test-token"
+
+priv fn authed_req(method: str, path: str, body: str) -> HttpRequest {
+    HttpRequest {
+        method: method.clone(),
+        path: path.clone(),
+        authorization: .Some("Bearer $TEST_TOKEN"),
+        body: body.clone(),
+    }
+}
+
+test "http: GET / serves embedded dark dashboard HTML" {
+    provide { OpsClock.Fixed, Store.Memory(MemoryState.new()) } {
+        let resp = handle_request(HttpRequest {
+            method: "GET",
+            path: "/",
+            authorization: .None,
+            body: "",
+        }, TEST_TOKEN)
+        assert resp.status == 200
+        assert resp.content_type.starts_with("text/html")
+        assert resp.body.contains("bloodboard")
+        assert resp.body.contains("https://snxwboard.app")
+    }
+}
+
+test "http: GET /health is public and returns ok JSON" {
+    provide { OpsClock.Fixed, Store.Memory(MemoryState.new()) } {
+        let resp = handle_request(HttpRequest {
+            method: "GET",
+            path: "/health",
+            authorization: .None,
+            body: "",
+        }, TEST_TOKEN)
+        assert resp.status == 200
+        let c = std.json.Cursor.new(resp.body)
+        assert c.str_or("status", "")? == "ok"
+        assert c.str_or("timestamp", "")? == "2026-12-31T12:00:00Z"
+    }
+}
+
+test "http: /v1/* rejects missing and wrong Bearer token with 401" {
+    provide { OpsClock.Fixed, Store.Memory(MemoryState.new()) } {
+        let r1 = handle_request(HttpRequest {
+            method: "GET",
+            path: "/v1/summary",
+            authorization: .None,
+            body: "",
+        }, TEST_TOKEN)
+        assert r1.status == 401
+
+        let r2 = handle_request(HttpRequest {
+            method: "GET",
+            path: "/v1/runs",
+            authorization: .Some("Bearer wrong-token"),
+            body: "",
+        }, TEST_TOKEN)
+        assert r2.status == 401
+    }
+}
+
+test "http: full REST flow for runs, approvals, decide, double-decision 409, and ops events" {
+    provide { OpsClock.Fixed, Store.Memory(MemoryState.new()) } {
+        let r_create = handle_request(authed_req(
+            "POST",
+            "/v1/runs",
+            r#"{"project":"edge-api","agent":"deploy-bot","branch":"main","status":"running","summary":"v1"}"#,
+        ), TEST_TOKEN)
+        assert r_create.status == 201
+        let rc = std.json.Cursor.new(r_create.body)
+        let run_id = rc.str_or("id", "")?
+        assert run_id == "run-1"
+
+        let r_runs = handle_request(authed_req("GET", "/v1/runs", ""), TEST_TOKEN)
+        assert r_runs.status == 200
+        assert r_runs.body.contains("edge-api")
+
+        let r_ap = handle_request(authed_req(
+            "POST",
+            "/v1/approvals",
+            r#"{"run_id":"run-1","title":"Promote to prod","requested_by":"deploy-bot","risk":"high"}"#,
+        ), TEST_TOKEN)
+        assert r_ap.status == 201
+        let ac = std.json.Cursor.new(r_ap.body)
+        let ap_id = ac.str_or("id", "")?
+        assert ap_id == "apr-1"
+
+        let r_decide = handle_request(authed_req(
+            "POST",
+            "/v1/approvals/apr-1/decide",
+            r#"{"decision":"approve","actor":"ops-lead","note":"verified"}"#,
+        ), TEST_TOKEN)
+        assert r_decide.status == 200
+        let dc = std.json.Cursor.new(r_decide.body)
+        assert dc.str_or("status", "")? == "approved"
+
+        // Second decision must return HTTP 409 Conflict.
+        let r_double = handle_request(authed_req(
+            "POST",
+            "/v1/approvals/apr-1/decide",
+            r#"{"decision":"reject","actor":"ops-lead"}"#,
+        ), TEST_TOKEN)
+        assert r_double.status == 409
+
+        let r_ev = handle_request(authed_req(
+            "POST",
+            "/v1/ops/events",
+            r#"{"source":"ci","kind":"check.passed","level":"success","message":"all green","run_id":"run-1"}"#,
+        ), TEST_TOKEN)
+        assert r_ev.status == 201
+
+        let r_ev_list = handle_request(authed_req("GET", "/v1/ops/events", ""), TEST_TOKEN)
+        assert r_ev_list.status == 200
+        assert r_ev_list.body.contains("all green")
+
+        let r_sum = handle_request(authed_req("GET", "/v1/summary", ""), TEST_TOKEN)
+        assert r_sum.status == 200
+        let sc = std.json.Cursor.new(r_sum.body)
+        assert sc.field("approvals")?.u64_or("approved", 0)? == 1
+        assert sc.field("approvals")?.u64_or("pending", 99)? == 0
+    }
+}
+
+test "http: parse_http_request strips query string and reads authorization case-insensitively" {
+    let raw = "GET /v1/runs?limit=10 HTTP/1.1\r\nHost: localhost\r\nauthorization: bearer abc123\r\n\r\n"
+    let req = match parse_http_request(raw) {
+        .Ok(r) => r,
+        .Err(_) => assert false,
+    }
+    assert req.method == "GET"
+    assert req.path == "/v1/runs"
+    assert is_authorized(req.authorization, "abc123")
+    assert !is_authorized(req.authorization, "abc124")
+}

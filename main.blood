@@ -1,0 +1,97 @@
+namespace bloodboard
+
+const DEFAULT_HOST: str = "127.0.0.1"
+const DEFAULT_PORT: u16 = 8080
+const DEFAULT_TOKEN: str = "bloodboard-dev-token"
+const MAX_REQUEST_BYTES: u64 = 1_048_576
+
+priv fn read_full_http_request(fd: std.os.Fd) -> Option<str> needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let header_end: Option<u64> = .None
+    let content_len: u64 = 0
+
+    loop {
+        if buf.len() >= MAX_REQUEST_BYTES { return .None }
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) catch { std.sys.IoError { .. } => return .None }
+        if n == 0 {
+            if buf.is_empty() { return .None }
+            break
+        }
+        let text = buf.to_str() catch { std.Malformed { .. } => return .None }
+        if header_end is .None {
+            if (text.find("\r\n\r\n") catch { NotFound => 0 }) > 0 || text.starts_with("\r\n\r\n") {
+                let end = text.find("\r\n\r\n") catch { NotFound => break }
+                header_end = .Some(end)
+                content_len = parse_content_length(text[0..end])
+            }
+        }
+        if header_end is .Some(end) {
+            let need = end + 4 + content_len
+            if buf.len() >= need { break }
+        }
+    }
+
+    let full = buf.to_str() catch { std.Malformed { .. } => return .None }
+    if full.is_empty() { .None } else { .Some(full) }
+}
+
+priv fn serve_connection(move fd: std.os.Fd, api_token: str) needs { std.sys.Net, Store, OpsClock } {
+    defer std.sys.Net.close_quiet(move fd)
+    let .Some(raw) = read_full_http_request(fd) else { return }
+    let resp = match parse_http_request(raw) {
+        .Ok(req) => handle_request(req, api_token),
+        .Err(msg) => HttpResponse.error_json(400, "Bad Request", msg),
+    }
+    let wire = encode_http_response(resp, false)
+    std.sys.Net.send(fd, wire) catch { std.sys.IoError { .. } => return }
+    std.sys.Net.shutdown_write(fd) catch { std.sys.IoError { .. } => return }
+}
+
+pub fn run_server() -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio, Store, OpsClock } {
+    let host = std.sys.Env.var("BLOODBOARD_HOST") ?? DEFAULT_HOST
+    let port: u16 = match std.sys.Env.var("BLOODBOARD_PORT") {
+        .Some(p) => std.num.parse_u16(p) ?? DEFAULT_PORT,
+        .None => DEFAULT_PORT,
+    }
+    let api_token = std.sys.Env.var("BLOODBOARD_API_TOKEN") ?? DEFAULT_TOKEN
+
+    let seed_demo = std.sys.Env.var("BLOODBOARD_SEED_DEMO") ?? "1"
+    if seed_demo != "0" {
+        seed_demo_data() catch { e => std.sys.Stdio.eprintln("bloodboard: seed warning: $e") }
+    }
+
+    let ip = std.sys.Ipv4Addr.parse(host) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bloodboard: invalid BLOODBOARD_HOST '$host'")
+            return 1
+        }
+    }
+    let addr = std.sys.SocketAddr.v4(ip, port)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, backlog: 256 }) catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("bloodboard: failed to listen on $host:$port ($path: ${kind.message()})")
+            return 1
+        }
+    }
+    defer std.sys.Net.close_quiet(move listener)
+
+    let bound_port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => port }
+    let banner = "bloodboard v0.1.0 listening on http://$host:$bound_port (API auth: Bearer BLOODBOARD_API_TOKEN)\n"
+    std.sys.Stdio.write_out(banner) catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("bloodboard: banner write failed: ${kind.message()}")
+    }
+
+    while true {
+        let conn = std.sys.Net.accept(listener) catch {
+            std.sys.IoError { .. } => continue
+        }
+        serve_connection(move conn, api_token)
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    provide { OpsClock.Live, Store.Memory(MemoryState.new()) } {
+        run_server()
+    }
+}

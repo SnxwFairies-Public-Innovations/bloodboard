@@ -12,7 +12,45 @@ const HTML_SECURITY_HEADERS: Record<string, string> = {
   'Content-Type': 'text/html; charset=utf-8',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'X-Frame-Options': 'DENY',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://github.com https://accounts.google.com https://vercel.com",
 };
+
+const AUTH_RATE_WINDOW_MS = 60_000;
+const AUTH_RATE_MAX = 30;
+const authRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkAuthRateLimit(request: Request): Response | null {
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const now = Date.now();
+  if (authRateBuckets.size > 2048) {
+    for (const [k, v] of authRateBuckets) {
+      if (v.resetAt <= now) authRateBuckets.delete(k);
+    }
+  }
+  const bucket = authRateBuckets.get(ip);
+  if (!bucket || bucket.resetAt <= now) {
+    authRateBuckets.set(ip, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
+    return null;
+  }
+  bucket.count += 1;
+  if (bucket.count > AUTH_RATE_MAX) {
+    const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+    return new Response(
+      JSON.stringify({ error: 'rate_limited', message: 'Too many authentication requests. Please retry shortly.' }),
+      {
+        status: 429,
+        headers: {
+          ...BASE_SECURITY_HEADERS,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Retry-After': String(retryAfter),
+        },
+      },
+    );
+  }
+  return null;
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -89,6 +127,10 @@ const worker: ExportedHandler<Env> = {
       }
 
       if (pathname === '/auth' || pathname.startsWith('/auth/')) {
+        if (pathname !== '/auth/me') {
+          const limited = checkAuthRateLimit(request);
+          if (limited) return limited;
+        }
         return await handleAuthRequest(request, env);
       }
 

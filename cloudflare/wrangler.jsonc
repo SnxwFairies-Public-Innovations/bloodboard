@@ -6,7 +6,7 @@
   "workers_dev": false,
   // Enable only after coordinator verifies bundle, auth secrets, and live deploy:
   "routes": [
-    { "pattern": "snxwboard.app", "custom_domain": true }
+    { "pattern": "snxwboard.app/*", "zone_name": "snxwboard.app" }
   ],
   // Do NOT overwrite api.snxwboard.app or mcp.snxwboard.app (owned by snxwboard-edge).
   "vars": {

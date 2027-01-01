@@ -8,3 +8,5 @@
 *.obj
 /bloodboard
 /bloodboard-min
+cloudflare/.wrangler/
+cloudflare/node_modules/

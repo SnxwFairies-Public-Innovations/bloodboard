@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bloodboard-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  // Enable only after coordinator verifies bundle, auth secrets, and live deploy:
+  "routes": [
+    { "pattern": "snxwboard.app", "custom_domain": true }
+  ],
+  // Do NOT overwrite api.snxwboard.app or mcp.snxwboard.app (owned by snxwboard-edge).
+  "vars": {
+    "ALLOWED_EMAILS": "snxwfairies.ai@gmail.com,chirayu@snxwfairies.com,prashant@snxwfairies.com",
+    "ALLOWED_GITHUB_LOGINS": "Snxwfairies-personal,chirayu-khandelwal"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "snxwboard",
+      "database_id": "6a39fdb8-03f0-413e-8cc0-99b7d4c4a929"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

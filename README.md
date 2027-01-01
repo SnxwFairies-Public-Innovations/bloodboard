@@ -1,8 +1,13 @@
+<p align="center">
+  <img src="assets/og-banner.png" alt="bloodboard — AI Agent & Deploy Ops Control Plane" width="100%" />
+</p>
+
 # bloodboard
 
-**SnxwBoard in Blood** — an open-source, zero-runtime-dependency, single-binary, self-hosted AI Agent & Deploy Ops Control Plane written in pure [Blood](https://blood-lang.org) (`blood 0.0.28`), modeled on [SnxwBoard](https://snxwboard.app) by **SnxwFairies Innovations**.
+**SnxwBoard in Blood + 100% Cloudflare Edge** — an open-source, zero-runtime-dependency, single-binary, self-hosted AI Agent & Deploy Ops Control Plane written in pure [Blood](https://blood-lang.org) (`blood 0.0.28`), plus a production 100%-Cloudflare Workers + D1 + GitHub/Google OAuth deployment powering [snxwboard.app](https://snxwboard.app) by **SnxwFairies Innovations**.
 
 - **Embedded dark Ops Dashboard** served at `GET /` (zero CDN/font dependencies, works offline)
+- **Production Cloudflare Edge (`cloudflare/`):** 52.67 KiB gzipped Worker bound to Cloudflare D1, 20 SnxwBoard MCP JSON-RPC 2.0 tools (`/mcp`), GitHub + Google OAuth, T3-Code workspace UX, zero demo mode
 - **Bearer-authenticated REST API** with constant-time token comparison
 - **Typed effects** (`Store`, `OpsClock`) for deterministic, dependency-free tests
 - **Formally model-checked state machines** via Blood's built-in `verify` package (`test_deps` only)

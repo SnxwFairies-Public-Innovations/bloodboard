@@ -1,7 +1,8 @@
 import type { AuthUser } from './auth';
+import { EXTRA_VIEWS_SCRIPT, EXTRA_VIEWS_STYLES } from './ui-views';
 
 export interface RenderAppOptions {
-  providers: { github: boolean; google: boolean };
+  providers: { github: boolean; google: boolean; vercel: boolean };
   user: AuthUser | null;
 }
 
@@ -548,6 +549,188 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   color: var(--text-2);
   font-family: var(--mono);
 }
+.workspace-pill-wrap {
+  padding: 8px 10px 4px;
+}
+.workspace-pill {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(17, 24, 39, 0.72);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.workspace-pill.owner {
+  border-color: var(--accent-line);
+  background: rgba(239, 68, 68, 0.08);
+  color: #FECACA;
+}
+.workspace-pill.isolated {
+  border-color: var(--sky-line);
+  background: rgba(56, 189, 248, 0.08);
+  color: #BAE6FD;
+}
+
+/* Command Palette & Topbar Triggers */
+.cmd-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 29px;
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--muted);
+  font-size: 12px;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.cmd-trigger:hover {
+  border-color: var(--border-hover);
+  color: var(--text);
+  background: var(--surface);
+}
+.cmd-trigger-kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-hover);
+  background: var(--surface);
+  color: var(--dim);
+}
+.cmdk-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 115;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(5px);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 11vh 16px 16px;
+}
+.cmdk-card {
+  width: 100%;
+  max-width: 580px;
+  background: rgba(15, 22, 34, 0.98);
+  border: 1px solid var(--border-hover);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg), 0 0 0 1px rgba(239, 68, 68, 0.14);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 76vh;
+}
+.cmdk-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+.cmdk-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  outline: none;
+}
+.cmdk-input::placeholder { color: var(--dim); }
+.cmdk-list {
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 52vh;
+}
+.cmdk-group-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+  padding: 8px 10px 4px;
+}
+.cmdk-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  color: var(--text-2);
+  font-size: 12.5px;
+  border: 1px solid transparent;
+  transition: background 80ms ease, border-color 80ms ease, color 80ms ease;
+}
+.cmdk-item:hover,
+.cmdk-item.active {
+  background: var(--surface-active);
+  border-color: var(--border-hover);
+  color: var(--text);
+}
+.cmdk-item.active .cmdk-item-icon { color: var(--accent); }
+.cmdk-item-left { display: inline-flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+.cmdk-item-icon { display: inline-flex; color: var(--dim); flex-shrink: 0; }
+.cmdk-item-title { font-weight: 500; }
+.cmdk-item-sub { font-size: 11px; color: var(--dim); white-space: nowrap; flex-shrink: 0; }
+.cmdk-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+.cmdk-foot {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--dim);
+  flex-wrap: wrap;
+}
+.capture-kinds {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.capture-kind-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--muted);
+  text-align: left;
+  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+}
+.capture-kind-btn:hover { border-color: var(--border-hover); color: var(--text-2); }
+.capture-kind-btn.active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.capture-kind-title { font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.capture-kind-sub { font-size: 10.5px; color: var(--dim); }
 
 .sidebar-backdrop {
   display: none;
@@ -1043,6 +1226,8 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   .menu-btn { display: inline-flex; }
   .pane-subtitle { display: none; }
   .field-row { grid-template-columns: 1fr; }
+  .cmd-trigger-label, .refresh-label { display: none; }
+  .capture-kinds { grid-template-columns: 1fr; }
 }
 `;
 
@@ -1050,7 +1235,7 @@ const CLIENT_SCRIPT = `
 (function () {
   'use strict';
 
-  var BOOT = window.__BB_BOOT__ || { user: null, providers: { github: false, google: false } };
+  var BOOT = window.__BB_BOOT__ || { user: null, providers: { github: false, google: false, vercel: false } };
   var TOKEN_STORAGE_KEY = 'bb_api_token';
 
   var LOGO_SVG_SM = '<svg width="18" height="18" viewBox="0 0 32 32" fill="none" aria-hidden="true">'
@@ -1066,8 +1251,18 @@ const CLIENT_SCRIPT = `
   var ICONS = {
     github: '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55v-2.14c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.97 10.97 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>',
     google: '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.45c-.24 1.26-.96 2.33-2.04 3.04l3.3 2.56c1.92-1.77 3.04-4.38 3.04-7.48 0-.72-.06-1.41-.19-2.02H12z"/><path fill="#4285F4" d="M5.27 14.29l-.74.57-2.63 2.05C3.55 20.19 7.46 22.5 12 22.5c3.04 0 5.59-1.01 7.45-2.74l-3.3-2.56c-.91.61-2.08.98-4.15.98-3.19 0-5.9-2.15-6.87-5.05z"/><path fill="#FBBC05" d="M1.9 7.09A10.48 10.48 0 0 0 .8 12c0 1.78.43 3.46 1.1 4.91l3.37-2.62A6.27 6.27 0 0 1 4.93 12c0-.8.14-1.57.34-2.29z"/><path fill="#34A853" d="M12 5.82c1.66 0 3.15.57 4.32 1.69l3.24-3.24C17.58 2.42 15.04 1.5 12 1.5 7.46 1.5 3.55 3.81 1.9 7.09l3.37 2.62C6.1 6.81 8.81 5.82 12 5.82z"/></svg>',
+    vercel: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L24 22H0L12 2Z"/></svg>',
     key: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>',
     overview: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>',
+    inbox: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+    board: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="10" y="3" width="5" height="12" rx="1"/><rect x="17" y="3" width="4" height="15" rx="1"/></svg>',
+    matrix: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3z"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>',
+    fleet: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>',
+    standards: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
+    team: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+    search: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    cloud: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
+    zap: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
     brain: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
     tasks: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
     runs: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
@@ -1109,35 +1304,71 @@ const CLIENT_SCRIPT = `
   var PATH_TO_VIEW = {
     '/': 'overview',
     '/overview': 'overview',
+    '/review': 'review',
+    '/inbox': 'review',
+    '/board': 'board',
+    '/delivery': 'board',
+    '/kanban': 'board',
     '/brain': 'brain',
+    '/docs': 'brain',
     '/tasks': 'tasks',
+    '/matrix': 'matrix',
+    '/ship': 'matrix',
+    '/factory': 'matrix',
+    '/projects': 'matrix',
     '/runs': 'runs',
     '/approvals': 'approvals',
     '/events': 'events',
+    '/fleet': 'fleet',
+    '/schedules': 'fleet',
+    '/standards': 'standards',
+    '/settings': 'settings',
+    '/team': 'settings',
+    '/keys': 'settings',
+    '/api-keys': 'settings',
+    '/cloudflare': 'settings',
     '/mcp': 'mcp'
   };
 
   var VIEW_META = {
     overview: { title: 'Overview', sub: 'Live Cloudflare D1 control plane' },
-    brain: { title: 'Shared Brain', sub: 'Searchable company knowledge & standards' },
-    tasks: { title: 'Company Tasks', sub: 'Projects, task leases & execution stages' },
+    review: { title: 'Review Inbox', sub: 'Cards & approval gates needing decision (j/k/a/r)' },
+    board: { title: 'Delivery Board', sub: '5-column Kanban for active agent cards' },
+    brain: { title: 'Shared Brain', sub: 'Searchable company knowledge & Markdown split preview' },
+    tasks: { title: 'Company Tasks', sub: 'Projects, compliance presets, leases & stages' },
+    matrix: { title: 'Projects & Ship Matrix', sub: 'Pipeline funnel, repo ship matrix & 24h telemetry' },
     runs: { title: 'Agent Runs', sub: 'Live worker threads & sandbox executions' },
     approvals: { title: 'Approvals Inbox', sub: 'Atomic owner sign-off gates' },
     events: { title: 'Ops Events', sub: 'Live audit & telemetry event stream' },
+    fleet: { title: 'Fleet & Schedules', sub: 'Active workers & cron-as-message jobs' },
+    standards: { title: 'Standards', sub: 'Workspace engineering rules & conventions' },
+    settings: { title: 'Team & API Keys', sub: 'Members, MCP API keys & Cloudflare BYO' },
     mcp: { title: 'MCP Setup', sub: 'Connect agents to https://snxwboard.app/mcp' }
   };
 
+  var INITIAL_PATH = window.location.pathname;
+  var INITIAL_SETTINGS_TAB = INITIAL_PATH === '/standards'
+    ? 'standards'
+    : (INITIAL_PATH === '/cloudflare' ? 'cloudflare' : (INITIAL_PATH === '/keys' || INITIAL_PATH === '/api-keys' ? 'keys' : 'team'));
+
   var state = {
     user: BOOT.user || null,
-    providers: BOOT.providers || { github: false, google: false },
+    providers: BOOT.providers || { github: false, google: false, vercel: false },
     apiToken: '',
-    view: PATH_TO_VIEW[window.location.pathname] || 'overview',
+    view: PATH_TO_VIEW[INITIAL_PATH] || 'overview',
     mobileNavOpen: false,
     conn: 'connecting',
     lastSync: null,
     summary: null,
     docs: [],
     standards: [],
+    cards: [],
+    factory: null,
+    fleet: [],
+    schedules: [],
+    team: [],
+    apiKeys: [],
+    settingsTab: INITIAL_SETTINGS_TAB,
     docScope: 'docs',
     docQuery: '',
     activeDocId: null,
@@ -1161,6 +1392,10 @@ const CLIENT_SCRIPT = `
     expandedRunIds: {},
     expandedEventIds: {},
     mcpSnippetTab: 'claude',
+    cmdkOpen: false,
+    cmdkQuery: '',
+    cmdkIndex: 0,
+    captureKind: 'note',
     loading: {},
     modal: null
   };
@@ -1198,6 +1433,7 @@ const CLIENT_SCRIPT = `
   function providerLabel(p) {
     if (p === 'github') return 'GitHub';
     if (p === 'google') return 'Google';
+    if (p === 'vercel') return 'Vercel';
     if (p === 'api_key') return 'API Token';
     return p || 'Auth';
   }
@@ -1406,9 +1642,12 @@ const CLIENT_SCRIPT = `
 
   function loadDocs(q) {
     var query = typeof q === 'string' ? q : state.docQuery;
-    var url = '/v1/documents' + (query.trim() ? '?q=' + encodeURIComponent(query.trim()) : '');
+    var params = ['limit=200'];
+    if (query.trim()) params.push('q=' + encodeURIComponent(query.trim()));
+    var url = '/v1/documents?' + params.join('&');
     return apiFetch(url).then(function (res) {
       if (res.ok) state.docs = extractList(res.data, ['documents', 'docs']);
+      updateSidebarBadges();
       return res;
     });
   }
@@ -1467,7 +1706,7 @@ const CLIENT_SCRIPT = `
   function refreshAll(silent) {
     if (!state.user) return Promise.resolve();
     if (!silent) setConn('connecting');
-    return Promise.all([
+    var jobs = [
       loadSummary(),
       loadApprovals(),
       loadDocs(),
@@ -1476,9 +1715,11 @@ const CLIENT_SCRIPT = `
       loadTasks(),
       loadRuns(),
       loadEvents()
-    ]).then(function () {
+    ];
+    if (typeof loadExtraData === 'function') jobs.push(loadExtraData());
+    return Promise.all(jobs).then(function () {
       if (state.user) {
-        updateApprovalBadge();
+        updateSidebarBadges();
         renderActiveView();
         var syncEl = document.getElementById('last-sync-label');
         if (syncEl && state.lastSync) syncEl.textContent = 'Synced ' + formatTime(state.lastSync);
@@ -1491,12 +1732,21 @@ const CLIENT_SCRIPT = `
     setConn('connecting');
     var jobs = [loadSummary(), loadApprovals()];
     if (state.view === 'brain') { jobs.push(loadDocs(), loadStandards()); }
+    else if (state.view === 'review') { jobs.push(loadCards(), loadRuns()); }
+    else if (state.view === 'board') { jobs.push(loadCards(), loadProjects()); }
+    else if (state.view === 'matrix') { jobs.push(loadFactory(), loadCards(), loadEvents(), loadProjects()); }
+    else if (state.view === 'fleet') { jobs.push(loadFleet(), loadSchedules(), loadRuns()); }
+    else if (state.view === 'standards' || state.view === 'settings') {
+      jobs.push(loadStandards(), loadTeam(), loadApiKeys());
+      if (typeof loadCloudflareIntegration === 'function') jobs.push(loadCloudflareIntegration());
+    }
     else if (state.view === 'tasks') { jobs.push(loadProjects(), loadTasks()); }
     else if (state.view === 'runs') { jobs.push(loadRuns()); }
     else if (state.view === 'events') { jobs.push(loadEvents()); }
-    else if (state.view === 'overview') { jobs.push(loadRuns(), loadEvents(), loadTasks(), loadDocs()); }
+    else if (state.view === 'overview') { jobs.push(loadRuns(), loadEvents(), loadTasks(), loadDocs(), loadCards()); }
     return Promise.all(jobs).then(function () {
       if (state.user) {
+        updateSidebarBadges();
         renderActiveView();
         var syncEl = document.getElementById('last-sync-label');
         if (syncEl && state.lastSync) syncEl.textContent = 'Synced ' + formatTime(state.lastSync);
@@ -1506,29 +1756,59 @@ const CLIENT_SCRIPT = `
 
   function updateApprovalBadge() {
     var badge = document.getElementById('nav-approvals-badge');
-    if (!badge) return;
-    var n = pendingApprovalsCount();
-    badge.textContent = String(n);
-    badge.className = 'nav-badge' + (n > 0 ? ' warn' : '');
+    if (badge) {
+      var n = pendingApprovalsCount();
+      badge.textContent = String(n);
+      badge.className = 'nav-badge' + (n > 0 ? ' warn' : '');
+    }
+    if (typeof updateReviewBadge === 'function') updateReviewBadge();
+  }
+
+  function updateSidebarBadges() {
+    updateApprovalBadge();
+    var brainBadge = document.getElementById('nav-brain-badge');
+    if (brainBadge) {
+      var dCount = state.docs.length || (state.summary && typeof state.summary.documents === 'number' ? state.summary.documents : 0);
+      brainBadge.textContent = String(dCount);
+      brainBadge.className = 'nav-badge';
+    }
+  }
+
+  function syncNavHighlight() {
+    var items = document.querySelectorAll('.nav-item[data-view]');
+    for (var i = 0; i < items.length; i++) {
+      var dv = items[i].getAttribute('data-view');
+      var active = dv === state.view;
+      if (state.view === 'settings' && state.settingsTab === 'standards') {
+        active = dv === 'standards';
+      } else if (state.view === 'standards') {
+        active = dv === 'standards';
+      }
+      items[i].classList.toggle('active', active);
+    }
   }
 
   /* ---------- NAVIGATION ---------- */
-  function navigate(view, push) {
+  function navigate(view, push, opts) {
     if (!VIEW_META[view]) view = 'overview';
+    if (view === 'standards') {
+      state.settingsTab = 'standards';
+    } else if (view === 'settings' && opts && opts.settingsTab) {
+      state.settingsTab = opts.settingsTab;
+    } else if (view === 'settings' && state.settingsTab === 'standards') {
+      state.settingsTab = 'team';
+    }
     state.view = view;
     state.mobileNavOpen = false;
     if (push !== false) {
-      var target = view === 'overview' ? '/' : '/' + view;
-      try { window.history.pushState({ view: view }, '', target); } catch (e) {}
+      var target = view === 'overview' ? '/' : (view === 'settings' && state.settingsTab === 'cloudflare' ? '/cloudflare' : '/' + view);
+      try { window.history.pushState({ view: view, settingsTab: state.settingsTab }, '', target); } catch (e) {}
     }
     var sb = document.getElementById('sidebar');
     var bd = document.getElementById('sidebar-backdrop');
     if (sb) sb.classList.remove('open');
     if (bd) bd.classList.remove('open');
-    var items = document.querySelectorAll('.nav-item[data-view]');
-    for (var i = 0; i < items.length; i++) {
-      items[i].classList.toggle('active', items[i].getAttribute('data-view') === view);
-    }
+    syncNavHighlight();
     var meta = VIEW_META[view];
     var titleEl = document.getElementById('pane-title');
     var subEl = document.getElementById('pane-subtitle');
@@ -1546,15 +1826,28 @@ const CLIENT_SCRIPT = `
     if (state.view === 'brain') {
       slot.innerHTML = '<button class="btn btn-primary btn-sm" id="tb-new-doc">' + ICONS.plus + '<span>New Doc</span></button>';
       document.getElementById('tb-new-doc').onclick = startNewDocument;
+    } else if (state.view === 'board') {
+      slot.innerHTML = '<button class="btn btn-primary btn-sm" id="tb-new-card">' + ICONS.plus + '<span>New Card</span></button>';
+      document.getElementById('tb-new-card').onclick = function () { if (typeof openNewCardModal === 'function') openNewCardModal('backlog'); };
+    } else if (state.view === 'review') {
+      slot.innerHTML = '<button class="btn btn-sm" id="tb-new-card-rv">' + ICONS.plus + '<span>New Card</span></button>';
+      document.getElementById('tb-new-card-rv').onclick = function () { if (typeof openNewCardModal === 'function') openNewCardModal('review'); };
     } else if (state.view === 'tasks') {
-      slot.innerHTML = '<button class="btn btn-primary btn-sm" id="tb-new-task">' + ICONS.plus + '<span>New Task</span></button>';
+      slot.innerHTML = '<button class="btn btn-sm" id="tb-presets">' + ICONS.standards + '<span>Compliance Presets</span></button>'
+        + '<button class="btn btn-primary btn-sm" id="tb-new-task">' + ICONS.plus + '<span>New Task</span></button>';
+      slot.style.display = 'inline-flex';
+      slot.style.gap = '6px';
+      document.getElementById('tb-presets').onclick = function () { if (typeof openCompliancePresetsModal === 'function') openCompliancePresetsModal(state.taskFilterProject !== 'all' ? state.taskFilterProject : undefined); };
       document.getElementById('tb-new-task').onclick = openNewTaskModal;
-    } else if (state.view === 'runs') {
+    } else if (state.view === 'runs' || state.view === 'fleet') {
       slot.innerHTML = '<button class="btn btn-primary btn-sm" id="tb-new-run">' + ICONS.plus + '<span>New Run</span></button>';
       document.getElementById('tb-new-run').onclick = openNewRunModal;
     } else if (state.view === 'events') {
       slot.innerHTML = '<button class="btn btn-primary btn-sm" id="tb-new-event">' + ICONS.plus + '<span>Log Event</span></button>';
       document.getElementById('tb-new-event').onclick = openNewEventModal;
+    } else if (state.view === 'settings') {
+      slot.innerHTML = '<button class="btn btn-primary btn-sm" id="tb-new-key">' + ICONS.key + '<span>New API Key</span></button>';
+      document.getElementById('tb-new-key').onclick = function () { if (typeof openNewApiKeyModal === 'function') openNewApiKeyModal(); };
     } else if (state.view === 'mcp') {
       slot.innerHTML = '<button class="btn btn-primary btn-sm" id="tb-copy-mcp">' + ICONS.copy + '<span>Copy Endpoint</span></button>';
       document.getElementById('tb-copy-mcp').onclick = function () { copyText('https://snxwboard.app/mcp', 'Copied https://snxwboard.app/mcp'); };
@@ -1610,6 +1903,7 @@ const CLIENT_SCRIPT = `
     var errMsg = params.get('auth_error') || params.get('error') || '';
     var ghOk = !!(state.providers && state.providers.github);
     var ggOk = !!(state.providers && state.providers.google);
+    var vcOk = !!(state.providers && state.providers.vercel);
 
     var ghBtn = ghOk
       ? '<a href="/auth/github" class="oauth-btn primary"><span class="oauth-btn-left">' + ICONS.github + '<span>Continue with GitHub</span></span><span style="font-size:12px;opacity:0.65">&rarr;</span></a>'
@@ -1618,6 +1912,10 @@ const CLIENT_SCRIPT = `
     var ggBtn = ggOk
       ? '<a href="/auth/google" class="oauth-btn"><span class="oauth-btn-left">' + ICONS.google + '<span>Continue with Google</span></span><span style="font-size:12px;color:var(--dim)">&rarr;</span></a>'
       : '<button type="button" class="oauth-btn disabled" disabled><span class="oauth-btn-left">' + ICONS.google + '<span>Continue with Google</span></span><span class="unconf-badge">Not configured</span></button>';
+
+    var vcBtn = vcOk
+      ? '<a href="/auth/vercel" class="oauth-btn"><span class="oauth-btn-left">' + ICONS.vercel + '<span>Continue with Vercel</span></span><span style="font-size:12px;color:var(--dim)">&rarr;</span></a>'
+      : '<button type="button" class="oauth-btn disabled" disabled><span class="oauth-btn-left">' + ICONS.vercel + '<span>Continue with Vercel</span></span><span class="unconf-badge">Not configured</span></button>';
 
     var app = document.getElementById('app');
     app.innerHTML =
@@ -1631,19 +1929,19 @@ const CLIENT_SCRIPT = `
       + '</div>'
       + (errMsg ? '<div class="login-alert" role="alert">' + esc(errMsg) + '</div>' : '')
       + '<div id="login-inline-error" class="login-alert hidden" role="alert"></div>'
-      + '<div class="oauth-stack">' + ghBtn + ggBtn + '</div>'
+      + '<div class="oauth-stack">' + ghBtn + ggBtn + vcBtn + '</div>'
       + '<div class="login-divider"></div>'
-      + '<details class="token-details"' + (!ghOk && !ggOk ? ' open' : '') + '>'
+      + '<details class="token-details"' + (!ghOk && !ggOk && !vcOk ? ' open' : '') + '>'
       + '<summary>' + ICONS.key + '<span>Sign in with API Token</span></summary>'
       + '<form class="token-form" id="token-login-form" autocomplete="off">'
-      + '<label class="field-label" for="api-token-input">Bearer API Token (headless / admin)</label>'
-      + '<input class="input mono input-sm" id="api-token-input" type="password" placeholder="Paste BLOODBOARD_API_KEY" required />'
+      + '<label class="field-label" for="api-token-input">Bearer API Token (personal or admin)</label>'
+      + '<input class="input mono input-sm" id="api-token-input" type="password" placeholder="Paste BLOODBOARD_API_KEY or bb_live_…" required />'
       + '<p class="token-hint">Verified against <code class="mono">/auth/me</code> and kept only in this tab sessionStorage.</p>'
       + '<button class="btn btn-primary" type="submit" id="token-submit-btn">Verify &amp; Enter Workspace</button>'
       + '</form>'
       + '</details>'
       + '<div class="login-footer">'
-      + '<span>snxwboard.app</span><span class="login-footer-dot"></span><span>Allowlisted access only</span>'
+      + '<span>snxwboard.app</span><span class="login-footer-dot"></span><span>Isolated tenant workspaces</span>'
       + '</div>'
       + '</main>'
       + '</div>';
@@ -1691,7 +1989,7 @@ const CLIENT_SCRIPT = `
 
   /* ---------- WORKSPACE SHELL ---------- */
   function renderShell() {
-    var u = state.user || { name: 'Operator', email: '', provider: 'api_key' };
+    var u = state.user || { name: 'Operator', email: '', provider: 'api_key', workspaceId: 'workspace', isOwnerWorkspace: false };
     var avatarUrl = safeUrl(u.avatarUrl);
     var avatarHtml = avatarUrl
       ? '<img class="user-avatar" src="' + esc(avatarUrl) + '" alt="' + esc(u.name || 'User') + '" referrerpolicy="no-referrer" id="user-avatar-img" />'
@@ -1699,9 +1997,21 @@ const CLIENT_SCRIPT = `
 
     var meta = VIEW_META[state.view] || VIEW_META.overview;
     var pCount = pendingApprovalsCount();
+    var rCount = typeof reviewInboxPendingCount === 'function' ? reviewInboxPendingCount() : pCount;
+    var bCount = state.docs.length || (state.summary && typeof state.summary.documents === 'number' ? state.summary.documents : 0);
+    var isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+    var kbdLabel = isMac ? '⌘K' : 'Ctrl+K';
+
+    var wsIsOwner = Boolean(u.isOwnerWorkspace);
+    var wsId = String(u.workspaceId || (wsIsOwner ? 'workspace' : 'isolated'));
+    var wsPillHtml = wsIsOwner
+      ? '<div class="workspace-pill-wrap"><div class="workspace-pill owner" title="Owner workspace: ' + esc(wsId) + '"><span class="dot dot-red"></span><span class="truncate">SnxwFairies HQ</span></div></div>'
+      : '<div class="workspace-pill-wrap"><div class="workspace-pill isolated" title="Isolated tenant workspace: ' + esc(wsId) + '"><span class="dot dot-sky"></span><span class="truncate">Isolated Workspace &middot; ' + esc(wsId) + '</span></div></div>';
 
     function navBtn(id, label, icon, extra) {
-      return '<button type="button" class="nav-item' + (state.view === id ? ' active' : '') + '" data-view="' + id + '">'
+      var active = state.view === id;
+      if (state.view === 'settings' && state.settingsTab === 'standards') active = id === 'standards';
+      return '<button type="button" class="nav-item' + (active ? ' active' : '') + '" data-view="' + id + '">'
         + '<span class="nav-item-left">' + icon + '<span>' + esc(label) + '</span></span>'
         + (extra || '')
         + '</button>';
@@ -1722,16 +2032,23 @@ const CLIENT_SCRIPT = `
       + '</div>'
       + '<button type="button" class="btn btn-ghost btn-icon sidebar-close-btn" id="sidebar-close-btn" aria-label="Close navigation">' + ICONS.close + '</button>'
       + '</div>'
+      + wsPillHtml
       + '<nav class="sidebar-nav">'
-      + '<div class="nav-section-label">Control Plane</div>'
+      + '<div class="nav-section-label">Work</div>'
       + navBtn('overview', 'Overview', ICONS.overview)
-      + navBtn('brain', 'Shared Brain', ICONS.brain)
+      + navBtn('review', 'Review Inbox', ICONS.inbox, '<span class="nav-badge' + (rCount > 0 ? ' warn' : '') + '" id="nav-review-badge">' + rCount + '</span>')
+      + navBtn('board', 'Delivery Board', ICONS.board)
+      + navBtn('brain', 'Shared Brain', ICONS.brain, '<span class="nav-badge" id="nav-brain-badge">' + bCount + '</span>')
       + navBtn('tasks', 'Company Tasks', ICONS.tasks)
-      + navBtn('runs', 'Agent Runs', ICONS.runs)
+      + navBtn('matrix', 'Projects & Ship Matrix', ICONS.matrix)
       + '<div class="nav-section-label">Operations</div>'
+      + navBtn('runs', 'Agent Runs', ICONS.runs)
       + navBtn('approvals', 'Approvals', ICONS.approvals, '<span class="nav-badge' + (pCount > 0 ? ' warn' : '') + '" id="nav-approvals-badge">' + pCount + '</span>')
       + navBtn('events', 'Ops Events', ICONS.events)
-      + '<div class="nav-section-label">Integrations</div>'
+      + navBtn('fleet', 'Fleet & Schedules', ICONS.fleet)
+      + '<div class="nav-section-label">Workspace</div>'
+      + navBtn('standards', 'Standards', ICONS.standards)
+      + navBtn('settings', 'Team & API Keys', ICONS.team)
       + navBtn('mcp', 'MCP Setup', ICONS.mcp)
       + '</nav>'
       + '<div class="sidebar-footer">'
@@ -1759,14 +2076,17 @@ const CLIENT_SCRIPT = `
       + '</div>'
       + '<div class="pane-topbar-right">'
       + '<span class="pane-subtitle mono" id="last-sync-label"></span>'
-      + '<button type="button" class="btn btn-sm" id="global-refresh-btn" title="Refresh live D1 data">' + ICONS.refresh + '<span>Refresh</span></button>'
-      + '<span id="topbar-primary-action"></span>'
+      + '<button type="button" class="cmd-trigger" id="global-cmdk-btn" title="Open Command Palette (' + esc(kbdLabel) + ')">' + ICONS.search + '<span class="cmd-trigger-label">Jump…</span><span class="cmd-trigger-kbd">' + esc(kbdLabel) + '</span></button>'
+      + '<button type="button" class="btn btn-sm" id="global-capture-btn" title="Quick Capture (n)">' + ICONS.plus + '<span>Capture</span></button>'
+      + '<button type="button" class="btn btn-sm" id="global-refresh-btn" title="Refresh live D1 data">' + ICONS.refresh + '<span class="refresh-label">Refresh</span></button>'
+      + '<span id="topbar-primary-action" style="display:inline-flex;align-items:center;gap:6px"></span>'
       + '</div>'
       + '</header>'
       + '<main class="pane-body' + (state.view === 'brain' ? ' flush' : '') + '" id="pane-body"></main>'
       + '</div>'
       + '</div>'
-      + '<div id="modal-root"></div>';
+      + '<div id="modal-root"></div>'
+      + '<div id="cmdk-root"></div>';
 
     var avImg = document.getElementById('user-avatar-img');
     if (avImg) {
@@ -1795,27 +2115,40 @@ const CLIENT_SCRIPT = `
     }
     document.getElementById('sidebar-close-btn').onclick = closeMobileNav;
     document.getElementById('sidebar-backdrop').onclick = closeMobileNav;
+    document.getElementById('global-cmdk-btn').onclick = openCmdPalette;
+    document.getElementById('global-capture-btn').onclick = function () { openQuickCaptureModal(); };
     document.getElementById('global-refresh-btn').onclick = function () {
       refreshAll(false).then(function () { toast('Synced with D1', 'ok'); });
     };
-    document.getElementById('logout-btn').onclick = function () {
-      apiFetch('/auth/logout', { method: 'POST' }).finally(function () {
-        state.user = null;
-        state.apiToken = '';
-        state.summary = null;
-        state.docs = [];
-        state.tasks = [];
-        state.runs = [];
-        state.approvals = [];
-        state.events = [];
-        try { window.sessionStorage.removeItem(TOKEN_STORAGE_KEY); } catch (e) {}
-        try { window.history.pushState({}, '', '/'); } catch (e) {}
-        renderRoot();
-      });
-    };
+    document.getElementById('logout-btn').onclick = performLogout;
 
     refreshTopbarActions();
     renderActiveView();
+  }
+
+  function performLogout() {
+    closeCmdPalette();
+    closeModal();
+    apiFetch('/auth/logout', { method: 'POST' }).finally(function () {
+      state.user = null;
+      state.apiToken = '';
+      state.summary = null;
+      state.docs = [];
+      state.standards = [];
+      state.cards = [];
+      state.factory = null;
+      state.fleet = [];
+      state.schedules = [];
+      state.team = [];
+      state.apiKeys = [];
+      state.tasks = [];
+      state.runs = [];
+      state.approvals = [];
+      state.events = [];
+      try { window.sessionStorage.removeItem(TOKEN_STORAGE_KEY); } catch (e) {}
+      try { window.history.pushState({}, '', '/'); } catch (e) {}
+      renderRoot();
+    });
   }
 
   /* ---------- VIEW RENDERERS ---------- */
@@ -1823,12 +2156,20 @@ const CLIENT_SCRIPT = `
     var body = document.getElementById('pane-body');
     if (!body) return;
     if (state.view === 'overview') renderOverview(body);
+    else if (state.view === 'review' && typeof renderReviewInbox === 'function') renderReviewInbox(body);
+    else if (state.view === 'board' && typeof renderDeliveryBoard === 'function') renderDeliveryBoard(body);
     else if (state.view === 'brain') renderBrain(body);
     else if (state.view === 'tasks') renderTasks(body);
+    else if (state.view === 'matrix' && typeof renderShipMatrix === 'function') renderShipMatrix(body);
     else if (state.view === 'runs') renderRuns(body);
     else if (state.view === 'approvals') renderApprovals(body);
     else if (state.view === 'events') renderEvents(body);
+    else if (state.view === 'fleet' && typeof renderFleetSchedules === 'function') renderFleetSchedules(body);
+    else if (state.view === 'standards' && typeof renderStandardsSettings === 'function') { state.settingsTab = 'standards'; renderStandardsSettings(body); }
+    else if (state.view === 'settings' && typeof renderStandardsSettings === 'function') renderStandardsSettings(body);
     else if (state.view === 'mcp') renderMcp(body);
+    else renderOverview(body);
+    syncNavHighlight();
   }
 
   function renderOverview(body) {
@@ -1837,6 +2178,7 @@ const CLIENT_SCRIPT = `
     var taskCount = typeof s.tasks === 'number' ? s.tasks : (typeof s.open_tasks === 'number' ? s.open_tasks : state.tasks.length);
     var activeRuns = typeof s.active_runs === 'number' ? s.active_runs : state.runs.filter(function (r) { return r.status === 'running' || r.status === 'queued'; }).length;
     var pendingApp = pendingApprovalsCount();
+    var reviewCount = typeof reviewInboxPendingCount === 'function' ? reviewInboxPendingCount() : pendingApp;
     var evCount = typeof s.ops_events === 'number' ? s.ops_events : (typeof s.events_count === 'number' ? s.events_count : state.events.length);
 
     var recentRuns = state.runs.slice(0, 5);
@@ -1845,6 +2187,7 @@ const CLIENT_SCRIPT = `
 
     body.innerHTML =
       '<div class="kpi-grid">'
+      + '<button class="kpi-card" data-jump="review"><div class="kpi-label"><span>Review Inbox</span>' + ICONS.inbox + '</div><div class="kpi-value" style="' + (reviewCount > 0 ? 'color:var(--accent)' : '') + '">' + reviewCount + '</div><div class="kpi-sub">Cards + approvals queue</div></button>'
       + '<button class="kpi-card" data-jump="brain"><div class="kpi-label"><span>Shared Brain Docs</span>' + ICONS.brain + '</div><div class="kpi-value">' + docCount + '</div><div class="kpi-sub">' + state.standards.length + ' active standards</div></button>'
       + '<button class="kpi-card" data-jump="tasks"><div class="kpi-label"><span>Company Tasks</span>' + ICONS.tasks + '</div><div class="kpi-value">' + taskCount + '</div><div class="kpi-sub">' + state.projects.length + ' projects tracked</div></button>'
       + '<button class="kpi-card" data-jump="runs"><div class="kpi-label"><span>Active Runs</span>' + ICONS.runs + '</div><div class="kpi-value">' + activeRuns + '</div><div class="kpi-sub">' + state.runs.length + ' total runs loaded</div></button>'
@@ -1852,7 +2195,10 @@ const CLIENT_SCRIPT = `
       + '<button class="kpi-card" data-jump="events"><div class="kpi-label"><span>Ops Events</span>' + ICONS.events + '</div><div class="kpi-value">' + evCount + '</div><div class="kpi-sub">Live D1 telemetry stream</div></button>'
       + '</div>'
       + '<div class="quick-actions">'
-      + '<button class="btn btn-primary btn-sm" id="ov-new-task">' + ICONS.plus + '<span>New Task</span></button>'
+      + '<button class="btn btn-primary btn-sm" id="ov-capture">' + ICONS.zap + '<span>Quick Capture</span></button>'
+      + '<button class="btn btn-sm" id="ov-new-task">' + ICONS.plus + '<span>New Task</span></button>'
+      + '<button class="btn btn-sm" id="ov-new-card">' + ICONS.board + '<span>New Card</span></button>'
+      + '<button class="btn btn-sm" id="ov-presets">' + ICONS.standards + '<span>Compliance Presets</span></button>'
       + '<button class="btn btn-sm" id="ov-new-run">' + ICONS.runs + '<span>Launch Run</span></button>'
       + '<button class="btn btn-sm" id="ov-new-doc">' + ICONS.brain + '<span>New Brain Doc</span></button>'
       + '<button class="btn btn-sm" id="ov-copy-mcp">' + ICONS.copy + '<span>Copy MCP URL</span></button>'
@@ -1889,7 +2235,10 @@ const CLIENT_SCRIPT = `
     for (var i = 0; i < jumps.length; i++) {
       jumps[i].onclick = function () { navigate(this.getAttribute('data-jump'), true); };
     }
+    document.getElementById('ov-capture').onclick = function () { openQuickCaptureModal(); };
     document.getElementById('ov-new-task').onclick = openNewTaskModal;
+    document.getElementById('ov-new-card').onclick = function () { if (typeof openNewCardModal === 'function') openNewCardModal('backlog'); };
+    document.getElementById('ov-presets').onclick = function () { if (typeof openCompliancePresetsModal === 'function') openCompliancePresetsModal(); };
     document.getElementById('ov-new-run').onclick = openNewRunModal;
     document.getElementById('ov-new-doc').onclick = function () { navigate('brain', true); startNewDocument(); };
     document.getElementById('ov-copy-mcp').onclick = function () { copyText('https://snxwboard.app/mcp', 'Copied https://snxwboard.app/mcp'); };
@@ -2152,6 +2501,7 @@ const CLIENT_SCRIPT = `
       + '</div>'
       + '<div class="toolbar-group">'
       + '<input class="input input-sm" style="width:210px" id="task-search-input" type="search" placeholder="Filter tasks…" value="' + esc(state.taskQuery) + '" />'
+      + '<button type="button" class="btn btn-sm" id="tasks-presets-btn">' + ICONS.standards + '<span>Compliance Presets</span></button>'
       + '</div>'
       + '</div>'
       + (filtered.length
@@ -2212,6 +2562,12 @@ const CLIENT_SCRIPT = `
       renderTasks(body);
       var inp = document.getElementById('task-search-input');
       if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    };
+    var presetsBtn = document.getElementById('tasks-presets-btn');
+    if (presetsBtn) presetsBtn.onclick = function () {
+      if (typeof openCompliancePresetsModal === 'function') {
+        openCompliancePresetsModal(state.taskFilterProject !== 'all' ? state.taskFilterProject : undefined);
+      }
     };
     var emptyBtn = document.getElementById('tasks-empty-new');
     if (emptyBtn) emptyBtn.onclick = openNewTaskModal;
@@ -2748,6 +3104,384 @@ const CLIENT_SCRIPT = `
     );
   }
 
+  /* ---------- GLOBAL QUICK CAPTURE MODAL (N / + Capture) ---------- */
+  function openQuickCaptureModal(defaultKind) {
+    if (!state.user) return;
+    closeCmdPalette();
+    if (defaultKind === 'note' || defaultKind === 'task' || defaultKind === 'card') {
+      state.captureKind = defaultKind;
+    }
+    var kind = state.captureKind || 'note';
+    var projOpts = '<option value="">None / General</option>' + (state.projects || []).map(function (p) {
+      var pid = p.id || p.slug || p.name;
+      return '<option value="' + esc(pid) + '">' + esc(p.name || p.title || pid) + '</option>';
+    }).join('');
+
+    function renderCaptureBody() {
+      var k = state.captureKind || 'note';
+      var extraFields = '';
+      if (k === 'note') {
+        extraFields =
+          '<div class="field-group"><label class="field-label" for="qc-tags">Tags (comma-separated, optional)</label><input class="input mono input-sm" id="qc-tags" placeholder="brain, ops, spec" /></div>'
+          + '<div class="field-group"><label class="field-label" for="qc-body">Note Body (Markdown)</label><textarea class="textarea" id="qc-body" placeholder="Capture context, decisions, or links…"></textarea></div>';
+      } else if (k === 'task') {
+        extraFields =
+          '<div class="field-row">'
+          + '<div class="field-group"><label class="field-label" for="qc-project">Project</label><select class="select" id="qc-project">' + projOpts + '</select></div>'
+          + '<div class="field-group"><label class="field-label" for="qc-priority">Priority</label><select class="select" id="qc-priority"><option value="normal">normal</option><option value="high">high</option><option value="low">low</option></select></div>'
+          + '</div>'
+          + '<div class="field-group"><label class="field-label" for="qc-owner">Owner (optional)</label><input class="input input-sm" id="qc-owner" placeholder="optional assignee" /></div>'
+          + '<div class="field-group"><label class="field-label" for="qc-body">Notes / Acceptance Criteria</label><textarea class="textarea" id="qc-body" placeholder="Concrete next step…"></textarea></div>';
+      } else {
+        extraFields =
+          '<div class="field-row">'
+          + '<div class="field-group"><label class="field-label" for="qc-project">Project</label><select class="select" id="qc-project">' + projOpts + '</select></div>'
+          + '<div class="field-group"><label class="field-label" for="qc-stage">Stage</label><select class="select" id="qc-stage"><option value="todo">Backlog (todo)</option><option value="ready">Ready</option><option value="running">Running</option><option value="review">Review</option><option value="blocked">Blocked</option></select></div>'
+          + '</div>'
+          + '<div class="field-row">'
+          + '<div class="field-group"><label class="field-label" for="qc-priority">Priority</label><select class="select" id="qc-priority"><option value="normal">normal</option><option value="high">high</option><option value="urgent">urgent</option><option value="low">low</option></select></div>'
+          + '<div class="field-group"><label class="field-label" for="qc-assignee">Assignee Handle</label><input class="input mono input-sm" id="qc-assignee" placeholder="@builder-1" /></div>'
+          + '</div>'
+          + '<div class="field-group"><label class="field-label" for="qc-body">Description</label><textarea class="textarea" id="qc-body" placeholder="Card details, repo/branch, or definition of done…"></textarea></div>';
+      }
+
+      return '<div class="capture-kinds" role="tablist" aria-label="Capture target">'
+        + '<button type="button" class="capture-kind-btn' + (k === 'note' ? ' active' : '') + '" data-qc-kind="note"><span class="capture-kind-title">' + ICONS.brain + '<span>Brain Note</span></span><span class="capture-kind-sub">Shared Brain doc</span></button>'
+        + '<button type="button" class="capture-kind-btn' + (k === 'task' ? ' active' : '') + '" data-qc-kind="task"><span class="capture-kind-title">' + ICONS.tasks + '<span>Company Task</span></span><span class="capture-kind-sub">company_tasks row</span></button>'
+        + '<button type="button" class="capture-kind-btn' + (k === 'card' ? ' active' : '') + '" data-qc-kind="card"><span class="capture-kind-title">' + ICONS.board + '<span>Delivery Card</span></span><span class="capture-kind-sub">Kanban card</span></button>'
+        + '</div>'
+        + '<div class="field-group"><label class="field-label" for="qc-title">Title</label><input class="input" id="qc-title" placeholder="' + (k === 'note' ? 'Decision memo: ...' : (k === 'task' ? 'File GSTR-3B for ...' : 'Ship webhook retry guard')) + '" autofocus /></div>'
+        + '<div id="qc-dynamic-fields" style="display:flex;flex-direction:column;gap:12px">' + extraFields + '</div>';
+    }
+
+    function mountCaptureHandlers() {
+      var kindBtns = document.querySelectorAll('[data-qc-kind]');
+      for (var i = 0; i < kindBtns.length; i++) {
+        kindBtns[i].onclick = function () {
+          var prevTitle = (document.getElementById('qc-title') || {}).value || '';
+          var prevBody = (document.getElementById('qc-body') || {}).value || '';
+          state.captureKind = this.getAttribute('data-qc-kind');
+          var bodySlot = document.querySelector('#modal-backdrop .modal-body');
+          if (bodySlot) {
+            bodySlot.innerHTML = renderCaptureBody();
+            var tEl = document.getElementById('qc-title');
+            var bEl = document.getElementById('qc-body');
+            if (tEl) { tEl.value = prevTitle; tEl.focus(); }
+            if (bEl) bEl.value = prevBody;
+            mountCaptureHandlers();
+          }
+          var subBtn = document.getElementById('qc-submit');
+          if (subBtn) subBtn.textContent = 'Capture ' + (state.captureKind === 'note' ? 'Note' : (state.captureKind === 'task' ? 'Task' : 'Card'));
+        };
+      }
+      var cancelBtn = document.getElementById('qc-cancel');
+      if (cancelBtn) cancelBtn.onclick = closeModal;
+      var submitBtn = document.getElementById('qc-submit');
+      if (submitBtn) submitBtn.onclick = function () {
+        var titleEl = document.getElementById('qc-title');
+        var title = titleEl ? titleEl.value.trim() : '';
+        if (!title) { toast('Title is required', 'warn'); if (titleEl) titleEl.focus(); return; }
+        var k = state.captureKind || 'note';
+        var bodyTxt = (document.getElementById('qc-body') || {}).value || '';
+        var payload = { kind: k, type: k, title: title, body: bodyTxt.trim(), description: bodyTxt.trim(), note: bodyTxt.trim() };
+        if (k === 'note') {
+          var tagsRaw = (document.getElementById('qc-tags') || {}).value || '';
+          payload.tags = parseTags(tagsRaw);
+        } else if (k === 'task') {
+          var pVal = (document.getElementById('qc-project') || {}).value || '';
+          if (pVal) { payload.project_id = pVal; payload.company_id = pVal; }
+          payload.priority = (document.getElementById('qc-priority') || {}).value || 'normal';
+          var own = (document.getElementById('qc-owner') || {}).value || '';
+          if (own.trim()) payload.owner = own.trim();
+        } else {
+          var cpVal = (document.getElementById('qc-project') || {}).value || '';
+          if (cpVal) payload.project_id = cpVal;
+          payload.status = (document.getElementById('qc-stage') || {}).value || 'todo';
+          payload.stage = payload.status;
+          payload.priority = (document.getElementById('qc-priority') || {}).value || 'normal';
+          var asg = (document.getElementById('qc-assignee') || {}).value || '';
+          if (asg.trim()) payload.assignee = asg.trim();
+        }
+        var btn = this;
+        btn.disabled = true;
+        btn.textContent = 'Saving…';
+        apiFetch('/v1/capture', { method: 'POST', body: payload }).then(function (res) {
+          if (res.ok) {
+            closeModal();
+            var label = k === 'note' ? 'Brain Note' : (k === 'task' ? 'Company Task' : 'Delivery Card');
+            toast('Captured ' + label + ': ' + title, 'ok');
+            var after = [loadSummary()];
+            if (k === 'note') after.push(loadDocs());
+            else if (k === 'task') after.push(loadTasks());
+            else {
+              if (typeof loadCards === 'function') after.push(loadCards());
+              if (typeof loadFactory === 'function') after.push(loadFactory());
+            }
+            return Promise.all(after).then(function () {
+              updateSidebarBadges();
+              renderActiveView();
+            });
+          }
+          toast((res.data && (res.data.error || res.data.message)) || ('Capture failed (HTTP ' + res.status + ')'), 'err');
+        }).finally(function () {
+          btn.disabled = false;
+          btn.textContent = 'Capture ' + (k === 'note' ? 'Note' : (k === 'task' ? 'Task' : 'Card'));
+        });
+      };
+    }
+
+    openModal(
+      'Quick Capture',
+      renderCaptureBody(),
+      '<span class="pane-subtitle" style="margin-right:auto">POST /v1/capture</span><button type="button" class="btn" id="qc-cancel">Cancel</button><button type="button" class="btn btn-primary" id="qc-submit">Capture ' + (kind === 'note' ? 'Note' : (kind === 'task' ? 'Task' : 'Card')) + '</button>',
+      function () {
+        mountCaptureHandlers();
+        var t = document.getElementById('qc-title');
+        if (t) t.focus();
+      }
+    );
+  }
+
+  /* ---------- GLOBAL CTRL/CMD+K COMMAND PALETTE ---------- */
+  function fuzzyScore(query, text) {
+    var q = String(query || '').toLowerCase().trim();
+    var t = String(text || '').toLowerCase();
+    if (!q) return 1;
+    if (!t) return -1;
+    if (t === q) return 1000;
+    if (t.indexOf(q) === 0) return 500 + (100 - Math.min(100, t.length));
+    var idx = t.indexOf(q);
+    if (idx >= 0) return 260 - Math.min(160, idx);
+    var qi = 0;
+    var score = 0;
+    var streak = 0;
+    for (var ti = 0; ti < t.length && qi < q.length; ti++) {
+      if (t[ti] === q[qi]) {
+        qi++;
+        streak++;
+        score += 4 + streak * 3;
+        if (ti === 0 || t[ti - 1] === ' ' || t[ti - 1] === '-' || t[ti - 1] === '_') score += 8;
+      } else {
+        streak = 0;
+      }
+    }
+    return qi === q.length ? score : -1;
+  }
+
+  function buildCmdkItems(query) {
+    var q = String(query || '').trim();
+    var items = [];
+
+    var quickActions = [
+      { id: 'act:capture', group: 'Quick Actions', title: 'Quick Capture', sub: 'N', icon: ICONS.zap, keywords: 'capture note task card create new', run: function () { openQuickCaptureModal(); } },
+      { id: 'act:task', group: 'Quick Actions', title: 'New Task', sub: 'Company Tasks', icon: ICONS.plus, keywords: 'new task create company', run: function () { openNewTaskModal(); } },
+      { id: 'act:doc', group: 'Quick Actions', title: 'New Brain Doc', sub: 'Shared Brain', icon: ICONS.brain, keywords: 'new brain doc document markdown note', run: function () { navigate('brain', true); startNewDocument(); } },
+      { id: 'act:card', group: 'Quick Actions', title: 'New Card', sub: 'Delivery Board', icon: ICONS.board, keywords: 'new card kanban delivery', run: function () { if (typeof openNewCardModal === 'function') openNewCardModal('backlog'); } },
+      { id: 'act:presets', group: 'Quick Actions', title: 'Compliance Presets', sub: 'GST / TDS / ROC', icon: ICONS.standards, keywords: 'compliance presets gst tds pf esic roc tax india', run: function () { if (typeof openCompliancePresetsModal === 'function') openCompliancePresetsModal(); } },
+      { id: 'act:apikey', group: 'Quick Actions', title: 'Generate API Key', sub: 'MCP Token', icon: ICONS.key, keywords: 'generate api key token mcp bb_live', run: function () { if (typeof openNewApiKeyModal === 'function') openNewApiKeyModal(); } },
+      { id: 'act:cf', group: 'Quick Actions', title: 'Cloudflare Account (BYO)', sub: 'Integrations', icon: ICONS.cloud, keywords: 'cloudflare byo deploy workers d1 pages connect', run: function () { navigate('settings', true, { settingsTab: 'cloudflare' }); } },
+      { id: 'act:refresh', group: 'Quick Actions', title: 'Refresh Live Data', sub: 'D1 Sync', icon: ICONS.refresh, keywords: 'refresh sync reload d1', run: function () { refreshAll(false).then(function () { toast('Synced with D1', 'ok'); }); } },
+      { id: 'act:logout', group: 'Quick Actions', title: 'Sign Out', sub: 'Session', icon: ICONS.logout, keywords: 'sign out logout exit', run: function () { performLogout(); } }
+    ];
+
+    var viewItems = [
+      { id: 'nav:overview', group: 'Views', title: 'Overview', sub: 'Work', icon: ICONS.overview, keywords: 'home dashboard kpi', run: function () { navigate('overview', true); } },
+      { id: 'nav:review', group: 'Views', title: 'Review Inbox', sub: 'Work', icon: ICONS.inbox, keywords: 'review queue decide verdict j k a r', run: function () { navigate('review', true); } },
+      { id: 'nav:board', group: 'Views', title: 'Delivery Board', sub: 'Work', icon: ICONS.board, keywords: 'kanban board cards columns', run: function () { navigate('board', true); } },
+      { id: 'nav:brain', group: 'Views', title: 'Shared Brain', sub: 'Work', icon: ICONS.brain, keywords: 'docs notes markdown wiki knowledge', run: function () { navigate('brain', true); } },
+      { id: 'nav:tasks', group: 'Views', title: 'Company Tasks', sub: 'Work', icon: ICONS.tasks, keywords: 'tasks todo lease compliance', run: function () { navigate('tasks', true); } },
+      { id: 'nav:matrix', group: 'Views', title: 'Projects & Ship Matrix', sub: 'Work', icon: ICONS.matrix, keywords: 'factory ship matrix projects funnel repos', run: function () { navigate('matrix', true); } },
+      { id: 'nav:runs', group: 'Views', title: 'Agent Runs', sub: 'Operations', icon: ICONS.runs, keywords: 'runs worker sandbox agent execution', run: function () { navigate('runs', true); } },
+      { id: 'nav:approvals', group: 'Views', title: 'Approvals', sub: 'Operations', icon: ICONS.approvals, keywords: 'approvals gates sign off', run: function () { navigate('approvals', true); } },
+      { id: 'nav:events', group: 'Views', title: 'Ops Events', sub: 'Operations', icon: ICONS.events, keywords: 'events logs audit telemetry stream', run: function () { navigate('events', true); } },
+      { id: 'nav:fleet', group: 'Views', title: 'Fleet & Schedules', sub: 'Operations', icon: ICONS.fleet, keywords: 'fleet schedules cron workers jobs', run: function () { navigate('fleet', true); } },
+      { id: 'nav:standards', group: 'Views', title: 'Standards', sub: 'Workspace', icon: ICONS.standards, keywords: 'standards rules engineering guidelines', run: function () { navigate('standards', true); } },
+      { id: 'nav:settings', group: 'Views', title: 'Team & API Keys', sub: 'Workspace', icon: ICONS.team, keywords: 'team members api keys settings cloudflare', run: function () { navigate('settings', true, { settingsTab: 'team' }); } },
+      { id: 'nav:mcp', group: 'Views', title: 'MCP Setup', sub: 'Workspace', icon: ICONS.mcp, keywords: 'mcp json rpc claude cursor setup tools', run: function () { navigate('mcp', true); } }
+    ];
+
+    function pushMatches(arr, maxEmpty) {
+      if (!q) {
+        var limit = maxEmpty || arr.length;
+        for (var i = 0; i < Math.min(limit, arr.length); i++) items.push(arr[i]);
+        return;
+      }
+      var scored = [];
+      for (var j = 0; j < arr.length; j++) {
+        var item = arr[j];
+        var sc = fuzzyScore(q, item.title + ' ' + (item.keywords || '') + ' ' + (item.sub || ''));
+        if (sc > 0) scored.push({ item: item, score: sc });
+      }
+      scored.sort(function (a, b) { return b.score - a.score; });
+      for (var s = 0; s < scored.length; s++) items.push(scored[s].item);
+    }
+
+    pushMatches(quickActions);
+    pushMatches(viewItems);
+
+    var docItems = [];
+    for (var d = 0; d < (state.docs || []).length; d++) {
+      (function (doc) {
+        var tags = parseTags(doc.tags).join(' ');
+        docItems.push({
+          id: 'doc:' + doc.id,
+          group: 'Shared Brain Docs (' + state.docs.length + ')',
+          title: doc.title || doc.name || doc.id,
+          sub: doc.slug || doc.id,
+          icon: ICONS.brain,
+          keywords: tags + ' ' + String(doc.slug || '') + ' ' + String(doc.id || ''),
+          run: function () {
+            navigate('brain', true);
+            selectDocument(doc, false);
+          }
+        });
+      })(state.docs[d]);
+    }
+    pushMatches(docItems, 8);
+    if (q) {
+      var stdItems = [];
+      for (var st = 0; st < (state.standards || []).length; st++) {
+        (function (std) {
+          stdItems.push({
+            id: 'std:' + std.id,
+            group: 'Standards',
+            title: std.title || std.name || std.id,
+            sub: 'Standard',
+            icon: ICONS.standards,
+            keywords: parseTags(std.tags).join(' ') + ' ' + String(std.category || ''),
+            run: function () {
+              navigate('brain', true);
+              selectDocument(std, true);
+            }
+          });
+        })(state.standards[st]);
+      }
+      pushMatches(stdItems, 6);
+    }
+    return q ? items.slice(0, 32) : items;
+  }
+
+  function closeCmdPalette() {
+    state.cmdkOpen = false;
+    var root = document.getElementById('cmdk-root');
+    if (root) root.innerHTML = '';
+  }
+
+  function openCmdPalette() {
+    if (!state.user) return;
+    closeModal();
+    state.cmdkOpen = true;
+    state.cmdkQuery = '';
+    state.cmdkIndex = 0;
+    renderCmdPalette(true);
+  }
+
+  function renderCmdPalette(focusInput) {
+    var root = document.getElementById('cmdk-root');
+    if (!root || !state.cmdkOpen) return;
+    var items = buildCmdkItems(state.cmdkQuery);
+    if (state.cmdkIndex >= items.length) state.cmdkIndex = Math.max(0, items.length - 1);
+
+    var listHtml = '';
+    if (!items.length) {
+      listHtml = '<div class="cmdk-empty">No views, actions, or Shared Brain docs matched &ldquo;' + esc(state.cmdkQuery) + '&rdquo;.</div>';
+    } else {
+      var lastGroup = '';
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (it.group !== lastGroup) {
+          lastGroup = it.group;
+          listHtml += '<div class="cmdk-group-label">' + esc(lastGroup) + '</div>';
+        }
+        listHtml += '<button type="button" class="cmdk-item' + (i === state.cmdkIndex ? ' active' : '') + '" data-cmdk-idx="' + i + '">'
+          + '<span class="cmdk-item-left"><span class="cmdk-item-icon">' + (it.icon || '') + '</span><span class="cmdk-item-title truncate">' + esc(it.title) + '</span></span>'
+          + '<span class="cmdk-item-sub mono">' + esc(it.sub || '') + '</span>'
+          + '</button>';
+      }
+    }
+
+    var existingInput = document.getElementById('cmdk-input');
+    if (existingInput && !focusInput) {
+      var listEl = document.getElementById('cmdk-list');
+      if (listEl) listEl.innerHTML = listHtml;
+    } else {
+      root.innerHTML =
+        '<div class="cmdk-backdrop" id="cmdk-backdrop">'
+        + '<div class="cmdk-card" role="dialog" aria-modal="true" aria-label="Command Palette">'
+        + '<div class="cmdk-input-wrap">'
+        + ICONS.search
+        + '<input class="cmdk-input" id="cmdk-input" type="search" placeholder="Jump to view, Shared Brain doc, or action…" value="' + esc(state.cmdkQuery) + '" autocomplete="off" />'
+        + '<span class="cmd-trigger-kbd">ESC</span>'
+        + '</div>'
+        + '<div class="cmdk-list" id="cmdk-list">' + listHtml + '</div>'
+        + '<div class="cmdk-foot">'
+        + '<span><span class="cmd-trigger-kbd">&uarr;&darr;</span> navigate &nbsp; <span class="cmd-trigger-kbd">&crarr;</span> run</span>'
+        + '<span class="mono">' + state.docs.length + ' docs indexed</span>'
+        + '</div>'
+        + '</div>'
+        + '</div>';
+
+      document.getElementById('cmdk-backdrop').addEventListener('click', function (ev) {
+        if (ev.target.id === 'cmdk-backdrop') closeCmdPalette();
+      });
+      var inp = document.getElementById('cmdk-input');
+      inp.addEventListener('input', function () {
+        state.cmdkQuery = this.value;
+        state.cmdkIndex = 0;
+        renderCmdPalette(false);
+      });
+      inp.addEventListener('keydown', function (ev) {
+        var curItems = buildCmdkItems(state.cmdkQuery);
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          if (curItems.length) {
+            state.cmdkIndex = (state.cmdkIndex + 1) % curItems.length;
+            renderCmdPalette(false);
+            var actDown = document.querySelector('#cmdk-list .cmdk-item.active');
+            if (actDown && actDown.scrollIntoView) actDown.scrollIntoView({ block: 'nearest' });
+          }
+        } else if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          if (curItems.length) {
+            state.cmdkIndex = (state.cmdkIndex - 1 + curItems.length) % curItems.length;
+            renderCmdPalette(false);
+            var actUp = document.querySelector('#cmdk-list .cmdk-item.active');
+            if (actUp && actUp.scrollIntoView) actUp.scrollIntoView({ block: 'nearest' });
+          }
+        } else if (ev.key === 'Enter') {
+          ev.preventDefault();
+          var picked = curItems[state.cmdkIndex];
+          if (picked && picked.run) {
+            closeCmdPalette();
+            picked.run();
+          }
+        }
+      });
+      inp.focus();
+    }
+
+    var rowBtns = document.querySelectorAll('#cmdk-list [data-cmdk-idx]');
+    for (var r = 0; r < rowBtns.length; r++) {
+      rowBtns[r].addEventListener('mouseenter', function () {
+        var idx = Number(this.getAttribute('data-cmdk-idx'));
+        if (idx === state.cmdkIndex) return;
+        state.cmdkIndex = idx;
+        var all = document.querySelectorAll('#cmdk-list .cmdk-item');
+        for (var k = 0; k < all.length; k++) all[k].classList.toggle('active', k === idx);
+      });
+      rowBtns[r].addEventListener('click', function () {
+        var idx = Number(this.getAttribute('data-cmdk-idx'));
+        var chosen = items[idx];
+        if (chosen && chosen.run) {
+          closeCmdPalette();
+          chosen.run();
+        }
+      });
+    }
+  }
+
+${EXTRA_VIEWS_SCRIPT}
+
   /* ---------- ROOT ---------- */
   function renderRoot() {
     if (state.user) renderShell();
@@ -2755,29 +3489,42 @@ const CLIENT_SCRIPT = `
   }
 
   window.addEventListener('popstate', function () {
-    var next = PATH_TO_VIEW[window.location.pathname] || 'overview';
+    var p = window.location.pathname;
+    var next = PATH_TO_VIEW[p] || 'overview';
+    if (p === '/cloudflare') state.settingsTab = 'cloudflare';
+    else if (p === '/keys' || p === '/api-keys') state.settingsTab = 'keys';
+    else if (p === '/team') state.settingsTab = 'team';
+    else if (p === '/standards') state.settingsTab = 'standards';
     if (state.user) navigate(next, false);
   });
 
   document.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape') {
+      if (state.cmdkOpen) { closeCmdPalette(); return; }
       closeModal();
       var sb = document.getElementById('sidebar');
       var bd = document.getElementById('sidebar-backdrop');
       if (sb) sb.classList.remove('open');
       if (bd) bd.classList.remove('open');
+      return;
+    }
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k' && state.user) {
+      ev.preventDefault();
+      if (state.cmdkOpen) closeCmdPalette();
+      else openCmdPalette();
+      return;
     }
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's' && state.user && state.view === 'brain' && state.activeDocId && state.docScope === 'docs') {
       ev.preventDefault();
       saveCurrentDocument();
+      return;
     }
-    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k' && state.user) {
-      ev.preventDefault();
-      if (state.view !== 'brain') navigate('brain', true);
-      setTimeout(function () {
-        var inp = document.getElementById('brain-search-input');
-        if (inp) inp.focus();
-      }, 20);
+    if (!ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key === 'n' && state.user && !state.cmdkOpen && !document.getElementById('modal-backdrop')) {
+      var tag = ev.target && ev.target.tagName ? ev.target.tagName.toUpperCase() : '';
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !(ev.target && ev.target.isContentEditable)) {
+        ev.preventDefault();
+        openQuickCaptureModal();
+      }
     }
   });
 
@@ -2811,6 +3558,7 @@ export function renderAppHtml(opts: RenderAppOptions): string {
     providers: {
       github: Boolean(opts.providers?.github),
       google: Boolean(opts.providers?.google),
+      vercel: Boolean(opts.providers?.vercel),
     },
     user: opts.user ?? null,
   });
@@ -2824,6 +3572,7 @@ export function renderAppHtml(opts: RenderAppOptions): string {
 <title>bloodboard — SnxwFairies Agent Control Plane</title>
 <link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}" />
 <style>${STYLES}</style>
+<style id="bb-extra-views-styles">${EXTRA_VIEWS_STYLES}</style>
 </head>
 <body>
 <div id="app"></div>

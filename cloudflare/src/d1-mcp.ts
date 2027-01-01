@@ -3,7 +3,6 @@ import type { AuthEnv, AuthUser } from "./auth";
 
 export interface Env extends AuthEnv {
   DB: D1Database;
-  WORKSPACE_ID?: string;
 }
 
 export interface DocumentRecord {
@@ -199,6 +198,91 @@ export interface FactoryStageSummary {
   } | null;
 }
 
+export interface ApiKeyRecord {
+  id: string;
+  label: string;
+  prefix: string;
+  owner_email: string;
+  owner_name: string;
+  created_by: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+  active: boolean;
+}
+
+export interface TeamMemberRecord {
+  id: string;
+  email: string;
+  name: string;
+  role: "owner" | "admin" | "member" | "viewer";
+  status: "active" | "invited" | "suspended";
+  invited_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  name: string;
+  cron: string;
+  target: string;
+  command: string | null;
+  payload: string;
+  enabled: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  source: "bloodboard" | "snxwboard";
+}
+
+export interface CompliancePresetInfo {
+  key: string;
+  label: string;
+  pack: "gst" | "tds" | "pf_esic" | "roc" | "advance_tax" | "annual";
+  rule: "none" | "weekly" | "monthly" | "quarterly" | "yearly" | "tds" | "tds_return";
+  next_due_date: string;
+  description: string;
+}
+
+export interface ShipMatrixRow {
+  project_id: string | null;
+  project_name: string;
+  slug: string;
+  repo: string | null;
+  color: string;
+  status: string;
+  counts: {
+    triage: number;
+    todo: number;
+    ready: number;
+    running: number;
+    blocked: number;
+    review: number;
+    done: number;
+    total: number;
+  };
+  progress_pct: number;
+  recent_events_24h: number;
+  last_event_at: string | null;
+  last_event_kind: string | null;
+  last_event_title: string | null;
+}
+
+export interface FleetAgentSummary {
+  agent: string;
+  status: "running" | "queued" | "online" | "idle";
+  active_runs: number;
+  leased_cards: number;
+  last_repo: string | null;
+  last_branch: string | null;
+  last_seen_at: string | null;
+  source: "runs" | "cards" | "presence";
+}
+
 interface NoteRow {
   id: string;
   slug: string | null;
@@ -367,7 +451,15 @@ class ApiError extends Error {
   }
 }
 
-const DEFAULT_WORKSPACE_ID = "workspace";
+export interface CloudflareConnectionRecord {
+  connected: boolean;
+  account_id?: string;
+  token_prefix?: string;
+  label?: string | null;
+  connected_by?: string | null;
+  updated_at?: string;
+}
+
 const MAX_BODY_BYTES = 1024 * 1024;
 const APPROVAL_RISKS = ["low", "medium", "high", "critical"] as const;
 const TASK_STAGES = ["todo", "doing", "blocked", "review", "done"] as const;
@@ -415,7 +507,192 @@ const FACTORY_STAGES: readonly {
   { id: "verdict", label: "Verdict", kinds: ["fixed", "broken"], hint: "landed clean or broke" },
 ];
 
+const CARD_STATUSES = ["triage", "todo", "ready", "running", "blocked", "review", "done"] as const;
+const CARD_PRIORITIES = ["urgent", "high", "medium", "low"] as const;
+const TEAM_ROLES = ["owner", "admin", "member", "viewer"] as const;
+const TEAM_STATUSES = ["active", "invited", "suspended"] as const;
+const STANDARD_STATUSES = ["active", "archived"] as const;
+const TDS_RETURN_MONTHS = [0, 4, 6, 9];
+const COMPLIANCE_NOTE = "Confirm the date and whether it applies with your CA.";
+
 const APPROVALS_INIT = new WeakMap<D1Database, Promise<void>>();
+const BB_TABLES_INIT = new WeakMap<D1Database, Promise<void>>();
+
+function ensureBloodboardTables(db: D1Database): Promise<void> {
+  const existing = BB_TABLES_INIT.get(db);
+  if (existing) return existing;
+  const promise = db
+    .batch([
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS bb_api_keys (
+           id TEXT PRIMARY KEY,
+           workspace_id TEXT NOT NULL DEFAULT 'workspace',
+           label TEXT NOT NULL,
+           prefix TEXT NOT NULL,
+           key_hash TEXT NOT NULL UNIQUE,
+           owner_email TEXT NOT NULL DEFAULT '',
+           owner_name TEXT NOT NULL DEFAULT '',
+           created_by TEXT NOT NULL,
+           last_used_at TEXT,
+           revoked_at TEXT,
+           expires_at TEXT,
+           created_at TEXT NOT NULL
+         )`,
+      ),
+      db.prepare(
+        `CREATE INDEX IF NOT EXISTS idx_bb_api_keys_ws
+           ON bb_api_keys(workspace_id, revoked_at, created_at DESC)`,
+      ),
+      db.prepare(
+        `CREATE INDEX IF NOT EXISTS idx_bb_api_keys_hash
+           ON bb_api_keys(key_hash)`,
+      ),
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS bb_team_members (
+           id TEXT PRIMARY KEY,
+           workspace_id TEXT NOT NULL DEFAULT 'workspace',
+           email TEXT NOT NULL,
+           name TEXT NOT NULL,
+           role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member', 'viewer')),
+           status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'invited', 'suspended')),
+           invited_by TEXT,
+           created_at TEXT NOT NULL,
+           updated_at TEXT NOT NULL,
+           UNIQUE (workspace_id, email)
+         )`,
+      ),
+      db.prepare(
+        `CREATE INDEX IF NOT EXISTS idx_bb_team_members_ws
+           ON bb_team_members(workspace_id, role, created_at ASC)`,
+      ),
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS bb_schedules (
+           id TEXT PRIMARY KEY,
+           workspace_id TEXT NOT NULL DEFAULT 'workspace',
+           name TEXT NOT NULL,
+           cron TEXT NOT NULL,
+           target TEXT NOT NULL,
+           command TEXT,
+           payload TEXT NOT NULL DEFAULT '',
+           enabled INTEGER NOT NULL DEFAULT 1,
+           last_run_at TEXT,
+           next_run_at TEXT,
+           created_by TEXT NOT NULL,
+           created_at TEXT NOT NULL,
+           updated_at TEXT NOT NULL
+         )`,
+      ),
+      db.prepare(
+        `CREATE INDEX IF NOT EXISTS idx_bb_schedules_ws
+           ON bb_schedules(workspace_id, enabled, created_at DESC)`,
+      ),
+      db.prepare(
+        `CREATE TABLE IF NOT EXISTS bb_cloudflare_connections (
+           workspace_id TEXT PRIMARY KEY,
+           account_id TEXT NOT NULL,
+           token_enc TEXT NOT NULL,
+           token_prefix TEXT NOT NULL,
+           label TEXT,
+           connected_by TEXT,
+           updated_at TEXT NOT NULL
+         )`,
+      ),
+    ])
+    .then(() => undefined)
+    .catch((err: unknown) => {
+      BB_TABLES_INIT.delete(db);
+      throw err;
+    });
+  BB_TABLES_INIT.set(db, promise);
+  return promise;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomHex(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function clampedDate(year: number, month: number, day: number): string {
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month, Math.min(day, lastDay))).toISOString().slice(0, 10);
+}
+
+function dateParts(isoDate: string): [number, number, number] {
+  const [y, m, d] = isoDate.split("-").map(Number) as [number, number, number];
+  return [y, m - 1, d];
+}
+
+function firstMatchDate(from: string, dateInMonth: (year: number, month: number) => string | null): string {
+  const [year, month] = dateParts(from);
+  for (let offset = 0; offset <= 12; offset += 1) {
+    const base = new Date(Date.UTC(year, month + offset, 1));
+    const candidate = dateInMonth(base.getUTCFullYear(), base.getUTCMonth());
+    if (candidate && candidate >= from) return candidate;
+  }
+  return from;
+}
+
+const monthlyOnDay = (day: number) => (today: string) =>
+  firstMatchDate(today, (y, m) => clampedDate(y, m, day));
+const yearlyOnMonthDay = (dueMonth: number, day: number) => (today: string) =>
+  firstMatchDate(today, (y, m) => (m === dueMonth ? clampedDate(y, m, day) : null));
+const tdsPaymentOnOrAfter = (from: string) =>
+  firstMatchDate(from, (y, m) => clampedDate(y, m, m === 3 ? 30 : 7));
+const tdsReturnOnOrAfter = (from: string) =>
+  firstMatchDate(from, (y, m) => (TDS_RETURN_MONTHS.includes(m) ? clampedDate(y, m, 31) : null));
+
+interface InternalCompliancePreset {
+  key: string;
+  label: string;
+  pack: CompliancePresetInfo["pack"];
+  rule: CompliancePresetInfo["rule"];
+  description: string;
+  first: (today: string) => string;
+}
+
+const COMPLIANCE_PRESETS: readonly InternalCompliancePreset[] = [
+  { key: "gstr1", label: "GSTR-1 (monthly)", pack: "gst", rule: "monthly", description: "Monthly outward supplies return (11th).", first: monthlyOnDay(11) },
+  { key: "gstr3b", label: "GSTR-3B (monthly)", pack: "gst", rule: "monthly", description: "Monthly summary GST return & payment (20th).", first: monthlyOnDay(20) },
+  { key: "gstr9", label: "GSTR-9 (annual)", pack: "annual", rule: "yearly", description: "Annual GST reconciliation return (Dec 31).", first: yearlyOnMonthDay(11, 31) },
+  { key: "tds_payment", label: "TDS payment", pack: "tds", rule: "tds", description: "Monthly TDS deposit (7th; Apr 30 for March).", first: tdsPaymentOnOrAfter },
+  { key: "tds_return", label: "TDS return (24Q/26Q)", pack: "tds", rule: "tds_return", description: "Quarterly TDS statements 24Q/26Q.", first: tdsReturnOnOrAfter },
+  { key: "pf", label: "PF ECR and payment", pack: "pf_esic", rule: "monthly", description: "Monthly EPFO ECR upload & deposit (15th).", first: monthlyOnDay(15) },
+  { key: "esic", label: "ESIC contribution", pack: "pf_esic", rule: "monthly", description: "Monthly ESIC contribution deposit (15th).", first: monthlyOnDay(15) },
+  { key: "advance_tax", label: "Advance tax", pack: "advance_tax", rule: "quarterly", description: "Quarterly advance tax instalment (15th).", first: (today) => firstMatchDate(today, (y, m) => (m % 3 === 2 ? clampedDate(y, m, 15) : null)) },
+  { key: "agm", label: "AGM", pack: "roc", rule: "yearly", description: "Annual General Meeting (Sep 30).", first: yearlyOnMonthDay(8, 30) },
+  { key: "aoc4", label: "ROC AOC-4", pack: "roc", rule: "yearly", description: "ROC financial statements filing (Oct 30).", first: yearlyOnMonthDay(9, 30) },
+  { key: "mgt7", label: "ROC MGT-7 / MGT-7A", pack: "roc", rule: "yearly", description: "ROC annual return filing (Nov 29).", first: yearlyOnMonthDay(10, 29) },
+  { key: "itr", label: "Income Tax Return (company)", pack: "annual", rule: "yearly", description: "Corporate ITR filing (Oct 31).", first: yearlyOnMonthDay(9, 31) },
+];
+
+const COMPLIANCE_PACK_ALIASES: Record<string, readonly string[]> = {
+  gst: ["gstr1", "gstr3b"],
+  tds: ["tds_payment", "tds_return"],
+  pf_esic: ["pf", "esic"],
+  roc: ["aoc4", "mgt7"],
+  advance_tax: ["advance_tax"],
+  annual: ["gstr9", "agm", "itr"],
+  all: COMPLIANCE_PRESETS.map((p) => p.key),
+};
+
+function isValidCronExpr(cron: string): boolean {
+  const fields = cron.trim().split(/\s+/);
+  if (fields.length !== 5) return false;
+  return fields.every((f) => /^[0-9*/,\-]+$/.test(f) && f.length <= 32);
+}
+
+function isEmailFormat(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 254;
+}
 
 function ensureApprovalsTable(db: D1Database): Promise<void> {
   const existing = APPROVALS_INIT.get(db);
@@ -453,9 +730,126 @@ function ensureApprovalsTable(db: D1Database): Promise<void> {
   return promise;
 }
 
-function workspaceIdOf(env: Env): string {
-  const raw = env.WORKSPACE_ID?.trim();
-  return raw && raw.length > 0 ? raw : DEFAULT_WORKSPACE_ID;
+const ENSURED_WORKSPACES = new WeakMap<D1Database, Set<string>>();
+
+function workspaceIdOf(user: AuthUser): string {
+  const raw = user.workspaceId?.trim();
+  if (!raw) {
+    throw new ApiError(403, "missing_workspace", "Authenticated user has no isolated workspaceId");
+  }
+  return raw;
+}
+
+async function ensureWorkspaceRow(db: D1Database, user: AuthUser): Promise<void> {
+  const ws = workspaceIdOf(user);
+  let seen = ENSURED_WORKSPACES.get(db);
+  if (seen?.has(ws)) return;
+  try {
+    const fallbackName = user.email?.split("@")[0] || user.name || "Workspace";
+    const name = (user.isOwnerWorkspace ? "SnxwFairies HQ" : `${fallbackName}'s Workspace`).slice(0, 120);
+    await db
+      .prepare("INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (?, ?, ?)")
+      .bind(ws, name, nowIso())
+      .run();
+    if (!seen) {
+      seen = new Set<string>();
+      ENSURED_WORKSPACES.set(db, seen);
+    }
+    seen.add(ws);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.toLowerCase().includes("no such table")) {
+      console.error("ensureWorkspaceRow failed", ws, msg);
+    }
+  }
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlToBytes(input: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(input)) return null;
+  const rem = input.length % 4;
+  if (rem === 1) return null;
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - rem) % 4);
+  try {
+    const bin = atob(padded);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function deriveCfCryptoKey(env: Env): Promise<CryptoKey> {
+  const secret = env.SESSION_SECRET?.trim();
+  if (!secret) {
+    throw new ApiError(
+      503,
+      "secret_unconfigured",
+      "SESSION_SECRET must be configured to store Cloudflare API tokens securely",
+    );
+  }
+  const encoded = new TextEncoder().encode(`bb-cf-conn-v1:${secret}`);
+  const copy = new Uint8Array(encoded.byteLength);
+  copy.set(encoded);
+  const hash = await crypto.subtle.digest("SHA-256", copy.buffer);
+  return crypto.subtle.importKey("raw", hash, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function encryptWorkspaceSecret(env: Env, workspaceId: string, plaintext: string): Promise<string> {
+  const key = await deriveCfCryptoKey(env);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const enc = new TextEncoder();
+  const data = enc.encode(plaintext);
+  const aad = enc.encode(workspaceId);
+  const dataBuf = new Uint8Array(data.byteLength);
+  dataBuf.set(data);
+  const aadBuf = new Uint8Array(aad.byteLength);
+  aadBuf.set(aad);
+  const ct = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: aadBuf.buffer },
+    key,
+    dataBuf.buffer,
+  );
+  return `v1:${bytesToBase64Url(iv)}:${bytesToBase64Url(new Uint8Array(ct))}`;
+}
+
+async function decryptWorkspaceSecret(env: Env, workspaceId: string, encoded: string): Promise<string> {
+  const parts = encoded.split(":");
+  if (parts.length !== 3 || parts[0] !== "v1") {
+    throw new ApiError(500, "corrupt_credential", "Stored Cloudflare credential format is invalid");
+  }
+  const iv = base64UrlToBytes(parts[1]!);
+  const ct = base64UrlToBytes(parts[2]!);
+  if (!iv || iv.byteLength !== 12 || !ct) {
+    throw new ApiError(500, "corrupt_credential", "Stored Cloudflare credential could not be decoded");
+  }
+  const key = await deriveCfCryptoKey(env);
+  const ivBuf = new Uint8Array(iv.byteLength);
+  ivBuf.set(iv);
+  const ctBuf = new Uint8Array(ct.byteLength);
+  ctBuf.set(ct);
+  const aad = new TextEncoder().encode(workspaceId);
+  const aadBuf = new Uint8Array(aad.byteLength);
+  aadBuf.set(aad);
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: ivBuf, additionalData: aadBuf.buffer },
+      key,
+      ctBuf.buffer,
+    );
+    return new TextDecoder().decode(plain);
+  } catch {
+    throw new ApiError(500, "decrypt_failed", "Stored Cloudflare credential could not be decrypted");
+  }
 }
 
 function nowIso(): string {
@@ -804,9 +1198,10 @@ function normalizeOpsRow(row: OpsEventRow, resolvedIds: ReadonlySet<string>): Op
 
 async function listDocuments(
   env: Env,
+  user: AuthUser,
   opts: { q?: string; category?: string; tag?: string; projectId?: string; limit?: number } = {},
 ): Promise<DocumentRecord[]> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const conditions: string[] = ["workspace_id = ?"];
   const binds: (string | number)[] = [ws];
 
@@ -843,10 +1238,10 @@ async function listDocuments(
   return (res.results ?? []).map(presentDocument);
 }
 
-async function readDocument(env: Env, idOrSlug: string): Promise<DocumentRecord | null> {
+async function readDocument(env: Env, user: AuthUser, idOrSlug: string): Promise<DocumentRecord | null> {
   const key = idOrSlug.trim();
   if (!key) return null;
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const row = await env.DB.prepare(
     `SELECT id, slug, project_id, card_id, title, body, category, tags, pinned, source_agent, created_by, created_at, updated_at
        FROM notes
@@ -865,16 +1260,17 @@ async function saveDocument(
   input: Record<string, unknown>,
   explicitId?: string,
 ): Promise<{ document: DocumentRecord; created: boolean }> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
   const actor = actorHandle(user);
   const now = nowIso();
 
   const targetId = optionalString(explicitId ?? input.id, 120);
   const requestedSlug = optionalString(input.slug, 120);
   const existing = targetId
-    ? await readDocument(env, targetId)
+    ? await readDocument(env, user, targetId)
     : requestedSlug
-      ? await readDocument(env, requestedSlug)
+      ? await readDocument(env, user, requestedSlug)
       : null;
 
   if (existing) {
@@ -981,9 +1377,9 @@ async function saveDocument(
 }
 
 async function deleteDocument(env: Env, user: AuthUser, idOrSlug: string): Promise<string> {
-  const existing = await readDocument(env, idOrSlug);
+  const existing = await readDocument(env, user, idOrSlug);
   if (!existing) throw new ApiError(404, "not_found", "Document not found");
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const actor = actorHandle(user);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM notes WHERE id = ? AND workspace_id = ?").bind(existing.id, ws),
@@ -994,8 +1390,8 @@ async function deleteDocument(env: Env, user: AuthUser, idOrSlug: string): Promi
 
 // ---------- Standards ----------
 
-async function listStandards(env: Env, query?: string, limitRaw?: unknown): Promise<StandardRecord[]> {
-  const ws = workspaceIdOf(env);
+async function listStandards(env: Env, user: AuthUser, query?: string, limitRaw?: unknown): Promise<StandardRecord[]> {
+  const ws = workspaceIdOf(user);
   const limit = parseIntClamped(limitRaw, 100, 1, 200);
   if (query?.trim()) {
     const like = `%${escapeLike(query.trim())}%`;
@@ -1025,8 +1421,8 @@ async function listStandards(env: Env, query?: string, limitRaw?: unknown): Prom
 
 // ---------- Projects ----------
 
-async function listProjects(env: Env): Promise<ProjectRecord[]> {
-  const ws = workspaceIdOf(env);
+async function listProjects(env: Env, user: AuthUser): Promise<ProjectRecord[]> {
+  const ws = workspaceIdOf(user);
   const [projectsRes, countsRes] = await Promise.all([
     env.DB.prepare(
       `SELECT id, slug, name, repo, description, status, color, target_date, created_by, created_at, updated_at
@@ -1079,7 +1475,8 @@ async function listProjects(env: Env): Promise<ProjectRecord[]> {
 }
 
 async function createProject(env: Env, user: AuthUser, input: Record<string, unknown>): Promise<ProjectRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
   const actor = actorHandle(user);
   const name = optionalString(input.name, 200);
   if (!name) throw new ApiError(400, "invalid_name", "name is required");
@@ -1122,8 +1519,8 @@ async function createProject(env: Env, user: AuthUser, input: Record<string, unk
 
 // ---------- Company Tasks ----------
 
-async function listCompanies(env: Env): Promise<CompanyRecord[]> {
-  const ws = workspaceIdOf(env);
+async function listCompanies(env: Env, user: AuthUser): Promise<CompanyRecord[]> {
+  const ws = workspaceIdOf(user);
   const res = await env.DB.prepare(
     `SELECT id, name, full_name, created_by, created_at, updated_at
        FROM companies
@@ -1137,6 +1534,7 @@ async function listCompanies(env: Env): Promise<CompanyRecord[]> {
 
 async function listCompanyTasks(
   env: Env,
+  user: AuthUser,
   opts: {
     companyId?: string;
     owner?: string;
@@ -1147,7 +1545,7 @@ async function listCompanyTasks(
     limit?: unknown;
   } = {},
 ): Promise<{ tasks: CompanyTaskRecord[]; companies: CompanyRecord[] }> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const conditions: string[] = ["workspace_id = ?", "deleted_at IS NULL"];
   const binds: (string | number)[] = [ws];
 
@@ -1192,7 +1590,7 @@ async function listCompanyTasks(
     )
       .bind(...binds, limit)
       .all<CompanyTaskRow>(),
-    listCompanies(env),
+    listCompanies(env, user),
   ]);
 
   return {
@@ -1218,7 +1616,8 @@ async function createCompanyTask(
   user: AuthUser,
   input: Record<string, unknown>,
 ): Promise<CompanyTaskRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
   const actor = actorHandle(user);
   const title = optionalString(input.title, 200);
   if (!title) throw new ApiError(400, "invalid_title", "title is required");
@@ -1306,7 +1705,7 @@ async function updateCompanyTask(
   taskId: string,
   input: Record<string, unknown>,
 ): Promise<CompanyTaskRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const actor = actorHandle(user);
   const id = taskId.trim();
   if (!id) throw new ApiError(400, "invalid_task_id", "task_id is required");
@@ -1471,7 +1870,7 @@ async function claimCardLease(
   versionRaw: unknown,
   ttlRaw: unknown,
 ): Promise<CardRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const actor = actorHandle(user);
   const id = cardId.trim();
   if (!id) throw new ApiError(400, "invalid_card_id", "card_id is required");
@@ -1546,7 +1945,7 @@ async function claimTaskLease(
   versionRaw?: unknown,
   ttlRaw?: unknown,
 ): Promise<{ kind: "card"; card: CardRecord } | { kind: "company_task"; task: CompanyTaskRecord }> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const id = taskId.trim();
   const isCard = await env.DB.prepare("SELECT id FROM cards WHERE id = ? AND workspace_id = ?")
     .bind(id, ws)
@@ -1591,9 +1990,10 @@ async function claimTaskLease(
 
 async function listRuns(
   env: Env,
+  user: AuthUser,
   opts: { cardId?: string; status?: string; limit?: unknown } = {},
 ): Promise<RunRecord[]> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const conditions: string[] = ["workspace_id = ?"];
   const binds: (string | number)[] = [ws];
 
@@ -1629,7 +2029,8 @@ async function createRun(
   input: Record<string, unknown>,
   options: { requireExistingCard?: boolean } = {},
 ): Promise<RunRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
   const actor = actorHandle(user);
   const now = nowIso();
   const id = newId("run");
@@ -1735,7 +2136,7 @@ async function createRun(
 }
 
 async function stopRun(env: Env, user: AuthUser, runId: string): Promise<RunRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const actor = actorHandle(user);
   const id = runId.trim();
   if (!id) throw new ApiError(400, "invalid_run_id", "run_id is required");
@@ -1781,7 +2182,7 @@ async function submitRunResult(
   runId: string,
   input: Record<string, unknown>,
 ): Promise<RunRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const actor = actorHandle(user);
   const id = runId.trim();
   const summary = optionalString(input.summary, 16_000);
@@ -1836,7 +2237,7 @@ async function submitCardResult(
   statusRaw: unknown,
   versionRaw: unknown,
 ): Promise<{ card: CardRecord; message: MessageRecord | null }> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const actor = actorHandle(user);
   const card = await env.DB.prepare("SELECT * FROM cards WHERE id = ? AND workspace_id = ?")
     .bind(cardId, ws)
@@ -1896,10 +2297,11 @@ async function submitCardResult(
 
 async function listApprovals(
   env: Env,
+  user: AuthUser,
   opts: { status?: string; limit?: unknown } = {},
 ): Promise<ApprovalRecord[]> {
   await ensureApprovalsTable(env.DB);
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const conditions: string[] = ["workspace_id = ?"];
   const binds: (string | number)[] = [ws];
 
@@ -1928,7 +2330,8 @@ async function createApproval(
   input: Record<string, unknown>,
 ): Promise<ApprovalRecord> {
   await ensureApprovalsTable(env.DB);
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
   const actor = actorHandle(user);
   const title = optionalString(input.title, 300);
   if (!title) throw new ApiError(400, "invalid_title", "title is required");
@@ -1966,7 +2369,7 @@ async function decideApproval(
   input: Record<string, unknown>,
 ): Promise<ApprovalRecord> {
   await ensureApprovalsTable(env.DB);
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const actor = optionalString(input.actor, 80) ?? actorHandle(user);
   const id = approvalId.trim();
   if (!id) throw new ApiError(400, "invalid_id", "approval id is required");
@@ -2015,6 +2418,7 @@ async function decideApproval(
 
 async function listOpsEvents(
   env: Env,
+  user: AuthUser,
   opts: {
     afterSeq?: unknown;
     limit?: unknown;
@@ -2024,7 +2428,7 @@ async function listOpsEvents(
     unresolved?: boolean;
   } = {},
 ): Promise<OpsEventRecord[]> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const limit = parseIntClamped(opts.limit, 100, 1, 200);
   const fetchLimit = Math.min(400, Math.max(limit * 2, 100));
   const afterSeq = parseIntClamped(opts.afterSeq, 0, 0, Number.MAX_SAFE_INTEGER);
@@ -2095,7 +2499,8 @@ async function reportOpsEvent(
   user: AuthUser,
   input: Record<string, unknown>,
 ): Promise<OpsEventRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
   const actor = actorHandle(user);
   const nestedPayload = isRecord(input.payload) ? input.payload : null;
   const kind =
@@ -2160,7 +2565,8 @@ async function postMessage(
   user: AuthUser,
   input: Record<string, unknown>,
 ): Promise<MessageRecord> {
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
   const actor = actorHandle(user);
   const toHandle = normalizeHandle(input.to_handle);
   if (!toHandle) throw new ApiError(400, "invalid_to_handle", "to_handle is required");
@@ -2202,9 +2608,9 @@ async function postMessage(
 
 // ---------- Summary & Live Snapshot ----------
 
-async function computeSummary(env: Env, windowHoursRaw?: unknown) {
+async function computeSummary(env: Env, user: AuthUser, windowHoursRaw?: unknown) {
   await ensureApprovalsTable(env.DB);
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const windowHours = parseIntClamped(windowHoursRaw, 24, 1, 168);
   const cutoffIso = new Date(Date.now() - windowHours * 3_600_000).toISOString();
 
@@ -2234,7 +2640,9 @@ async function computeSummary(env: Env, windowHoursRaw?: unknown) {
       .bind(ws)
       .all<{ status: string; n: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE workspace_id = ? AND status = 'unread'").bind(ws).first<{ n: number }>(),
-    env.DB.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM ops_events WHERE workspace_id = ?").bind(ws).first<{ n: number }>(),
+    user.isOwnerWorkspace
+      ? env.DB.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM ops_events WHERE workspace_id = ?").bind(ws).first<{ n: number }>()
+      : env.DB.prepare("SELECT COUNT(*) AS n FROM ops_events WHERE workspace_id = ?").bind(ws).first<{ n: number }>(),
     env.DB.prepare(
       `SELECT seq, id, type, source, payload, resolves, received_at
          FROM ops_events
@@ -2298,8 +2706,9 @@ async function computeSummary(env: Env, windowHoursRaw?: unknown) {
   }
 
   return {
-    database: "snxwboard",
+    database: user.isOwnerWorkspace ? "snxwboard" : "isolated-tenant",
     workspace_id: ws,
+    is_owner_workspace: Boolean(user.isOwnerWorkspace),
     demo_mode: false,
     window_hours: windowHours,
     documents: Number(docCount?.n ?? 0),
@@ -2343,9 +2752,9 @@ async function computeSummary(env: Env, windowHoursRaw?: unknown) {
   };
 }
 
-async function whatsRunning(env: Env) {
+async function whatsRunning(env: Env, user: AuthUser) {
   await ensureApprovalsTable(env.DB);
-  const ws = workspaceIdOf(env);
+  const ws = workspaceIdOf(user);
   const [cardsRes, runsRes, approvalsRes, unreadRes] = await Promise.all([
     env.DB.prepare(
       `SELECT id, title, status, assignee, lease_agent, lease_expires_at, version, updated_at
@@ -2394,6 +2803,1764 @@ async function whatsRunning(env: Env) {
   };
 }
 
+// ---------- Cards CRUD & Review Inbox ----------
+
+interface ApiKeyRow {
+  id: string;
+  label: string;
+  prefix: string;
+  owner_email: string;
+  owner_name: string;
+  created_by: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+interface TeamMemberRow {
+  id: string;
+  email: string;
+  name: string;
+  role: "owner" | "admin" | "member" | "viewer";
+  status: "active" | "invited" | "suspended";
+  invited_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface BbScheduleRow {
+  id: string;
+  name: string;
+  cron: string;
+  target: string;
+  command: string | null;
+  payload: string;
+  enabled: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface LegacyScheduleRow {
+  id: string;
+  name: string | null;
+  cron: string;
+  from_handle: string;
+  to_handle: string;
+  command: string | null;
+  body: string;
+  enabled: number;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function presentApiKey(row: ApiKeyRow): ApiKeyRecord {
+  const expired = row.expires_at !== null && row.expires_at <= nowIso();
+  return {
+    id: row.id,
+    label: row.label,
+    prefix: row.prefix,
+    owner_email: row.owner_email,
+    owner_name: row.owner_name,
+    created_by: row.created_by,
+    last_used_at: row.last_used_at,
+    revoked_at: row.revoked_at,
+    expires_at: row.expires_at,
+    created_at: row.created_at,
+    active: row.revoked_at === null && !expired,
+  };
+}
+
+function presentBbSchedule(row: BbScheduleRow): ScheduleRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    cron: row.cron,
+    target: row.target,
+    command: row.command,
+    payload: row.payload,
+    enabled: row.enabled === 1,
+    last_run_at: row.last_run_at,
+    next_run_at: row.next_run_at,
+    created_by: row.created_by,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    source: "bloodboard",
+  };
+}
+
+async function listCards(
+  env: Env,
+  user: AuthUser,
+  opts: {
+    status?: string;
+    projectId?: string;
+    priority?: string;
+    assignee?: string;
+    q?: string;
+    limit?: unknown;
+  } = {},
+): Promise<{ cards: CardRecord[]; counts: Record<string, number> }> {
+  const ws = workspaceIdOf(user);
+  const conditions: string[] = ["workspace_id = ?"];
+  const binds: (string | number)[] = [ws];
+
+  if (opts.status?.trim()) {
+    const parts = opts.status
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const valid = parts.filter((p): p is CardRecord["status"] => isOneOf(p, CARD_STATUSES));
+    if (valid.length === 0 || valid.length !== parts.length) {
+      throw new ApiError(400, "invalid_status", `status must be one or more of: ${CARD_STATUSES.join(", ")}`);
+    }
+    conditions.push(`status IN (${valid.map(() => "?").join(", ")})`);
+    binds.push(...valid);
+  }
+  if (opts.projectId?.trim()) {
+    conditions.push("project_id = ?");
+    binds.push(opts.projectId.trim());
+  }
+  if (opts.priority?.trim()) {
+    const p = opts.priority.trim().toLowerCase();
+    if (!isOneOf(p, CARD_PRIORITIES)) {
+      throw new ApiError(400, "invalid_priority", `priority must be one of: ${CARD_PRIORITIES.join(", ")}`);
+    }
+    conditions.push("priority = ?");
+    binds.push(p);
+  }
+  if (opts.assignee?.trim()) {
+    conditions.push("assignee = ?");
+    binds.push(opts.assignee.trim());
+  }
+  if (opts.q?.trim()) {
+    const like = `%${escapeLike(opts.q.trim())}%`;
+    conditions.push("(title LIKE ? ESCAPE '\\' OR COALESCE(description, '') LIKE ? ESCAPE '\\' OR labels LIKE ? ESCAPE '\\')");
+    binds.push(like, like, like);
+  }
+
+  const limit = parseIntClamped(opts.limit, 150, 1, 300);
+  const [rowsRes, countsRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT * FROM cards
+        WHERE ${conditions.join(" AND ")}
+        ORDER BY CASE status
+          WHEN 'review' THEN 0
+          WHEN 'blocked' THEN 1
+          WHEN 'running' THEN 2
+          WHEN 'ready' THEN 3
+          WHEN 'todo' THEN 4
+          WHEN 'triage' THEN 5
+          ELSE 6
+        END, updated_at DESC
+        LIMIT ?`,
+    )
+      .bind(...binds, limit)
+      .all<CardRow>(),
+    env.DB.prepare("SELECT status, COUNT(*) AS n FROM cards WHERE workspace_id = ? GROUP BY status")
+      .bind(ws)
+      .all<{ status: string; n: number }>(),
+  ]);
+
+  const counts: Record<string, number> = {
+    triage: 0,
+    todo: 0,
+    ready: 0,
+    running: 0,
+    blocked: 0,
+    review: 0,
+    done: 0,
+    total: 0,
+  };
+  for (const row of countsRes.results ?? []) {
+    const n = Number(row.n ?? 0);
+    counts[row.status] = n;
+    counts.total = (counts.total ?? 0) + n;
+  }
+
+  return {
+    cards: (rowsRes.results ?? []).map(presentCard),
+    counts,
+  };
+}
+
+async function createCard(
+  env: Env,
+  user: AuthUser,
+  input: Record<string, unknown>,
+): Promise<CardRecord> {
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
+  const actor = actorHandle(user);
+  const title = optionalString(input.title, 300);
+  if (!title) throw new ApiError(400, "invalid_title", "title is required");
+
+  const statusRaw = input.status === undefined ? "todo" : asString(input.status).toLowerCase();
+  if (!isOneOf(statusRaw, CARD_STATUSES)) {
+    throw new ApiError(400, "invalid_status", `status must be one of: ${CARD_STATUSES.join(", ")}`);
+  }
+  const priorityRaw = input.priority === undefined ? "medium" : asString(input.priority).toLowerCase();
+  if (!isOneOf(priorityRaw, CARD_PRIORITIES)) {
+    throw new ApiError(400, "invalid_priority", `priority must be one of: ${CARD_PRIORITIES.join(", ")}`);
+  }
+  const projectId = optionalString(input.project_id, 120);
+  if (projectId) {
+    const project = await env.DB.prepare("SELECT id FROM projects WHERE id = ? AND workspace_id = ?")
+      .bind(projectId, ws)
+      .first<{ id: string }>();
+    if (!project) throw new ApiError(400, "invalid_project_id", "project_id does not match a project");
+  }
+  const dueDate = optionalString(input.due_date, 40);
+  if (dueDate && !isIsoDate(dueDate)) {
+    throw new ApiError(400, "invalid_due_date", "due_date must be YYYY-MM-DD");
+  }
+  const estimatedMinutes =
+    input.estimated_minutes === undefined || input.estimated_minutes === null || input.estimated_minutes === ""
+      ? null
+      : Math.max(0, Math.min(100_000, Math.round(Number(input.estimated_minutes) || 0)));
+
+  const assignee = input.assignee === undefined || input.assignee === null ? null : normalizeHandle(input.assignee);
+  const id = newId("card");
+  const now = nowIso();
+  const rev = newId("rev");
+  const labels = normalizeTags(input.labels);
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO cards
+         (id, workspace_id, title, description, status, assignee, lease_agent, lease_expires_at,
+          snoozed_until, revision_token, version, project_id, priority, labels, due_date,
+          estimated_minutes, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING *`,
+    ).bind(
+      id,
+      ws,
+      title,
+      optionalString(input.description, 20_000),
+      statusRaw,
+      assignee,
+      rev,
+      projectId,
+      priorityRaw,
+      JSON.stringify(labels),
+      dueDate,
+      estimatedMinutes,
+      actor,
+      now,
+      now,
+    ),
+    auditStmt(env.DB, ws, actor, "card.create", id, { title, status: statusRaw, priority: priorityRaw }),
+  ]);
+
+  const row = (results[0]?.results?.[0] ?? null) as CardRow | null;
+  if (!row) throw new ApiError(500, "insert_failed", "Failed to create card");
+  return presentCard(row);
+}
+
+async function updateCard(
+  env: Env,
+  user: AuthUser,
+  cardId: string,
+  input: Record<string, unknown>,
+): Promise<CardRecord> {
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = cardId.trim();
+  if (!id) throw new ApiError(400, "invalid_card_id", "card_id is required");
+
+  const existing = await env.DB.prepare("SELECT * FROM cards WHERE id = ? AND workspace_id = ?")
+    .bind(id, ws)
+    .first<CardRow>();
+  if (!existing) throw new ApiError(404, "not_found", "Card not found");
+
+  if (input.version !== undefined) {
+    const expected = Number(input.version);
+    if (!Number.isInteger(expected) || expected !== existing.version) {
+      throw new ApiError(409, "version_conflict", "Card changed before update could be applied", {
+        current_version: existing.version,
+      });
+    }
+  }
+
+  const sets: string[] = [];
+  const binds: (string | number | null)[] = [];
+  const fields: string[] = [];
+
+  if (input.title !== undefined) {
+    const title = optionalString(input.title, 300);
+    if (!title) throw new ApiError(400, "invalid_title", "title cannot be empty");
+    sets.push("title = ?");
+    binds.push(title);
+    fields.push("title");
+  }
+  if (input.description !== undefined) {
+    sets.push("description = ?");
+    binds.push(optionalString(input.description, 20_000));
+    fields.push("description");
+  }
+  if (input.status !== undefined) {
+    const statusRaw = asString(input.status).toLowerCase();
+    if (!isOneOf(statusRaw, CARD_STATUSES)) {
+      throw new ApiError(400, "invalid_status", `status must be one of: ${CARD_STATUSES.join(", ")}`);
+    }
+    sets.push("status = ?");
+    binds.push(statusRaw);
+    fields.push("status");
+    if (statusRaw === "done") {
+      sets.push("lease_agent = NULL", "lease_expires_at = NULL", "snoozed_until = NULL");
+    }
+  }
+  if (input.assignee !== undefined) {
+    const assignee = input.assignee === null || input.assignee === "" ? null : normalizeHandle(input.assignee);
+    if (input.assignee !== null && input.assignee !== "" && !assignee) {
+      throw new ApiError(400, "invalid_handle", "assignee is invalid");
+    }
+    sets.push("assignee = ?");
+    binds.push(assignee);
+    fields.push("assignee");
+  }
+  if (input.project_id !== undefined) {
+    const projectId = optionalString(input.project_id, 120);
+    sets.push("project_id = ?");
+    binds.push(projectId);
+    fields.push("project_id");
+  }
+  if (input.priority !== undefined) {
+    const priorityRaw = asString(input.priority).toLowerCase();
+    if (!isOneOf(priorityRaw, CARD_PRIORITIES)) {
+      throw new ApiError(400, "invalid_priority", `priority must be one of: ${CARD_PRIORITIES.join(", ")}`);
+    }
+    sets.push("priority = ?");
+    binds.push(priorityRaw);
+    fields.push("priority");
+  }
+  if (input.labels !== undefined) {
+    sets.push("labels = ?");
+    binds.push(JSON.stringify(normalizeTags(input.labels)));
+    fields.push("labels");
+  }
+  if (input.due_date !== undefined) {
+    const dueDate = optionalString(input.due_date, 40);
+    if (dueDate && !isIsoDate(dueDate)) {
+      throw new ApiError(400, "invalid_due_date", "due_date must be YYYY-MM-DD");
+    }
+    sets.push("due_date = ?");
+    binds.push(dueDate);
+    fields.push("due_date");
+  }
+  if (input.estimated_minutes !== undefined) {
+    const est =
+      input.estimated_minutes === null || input.estimated_minutes === ""
+        ? null
+        : Math.max(0, Math.min(100_000, Math.round(Number(input.estimated_minutes) || 0)));
+    sets.push("estimated_minutes = ?");
+    binds.push(est);
+    fields.push("estimated_minutes");
+  }
+  if (sets.length === 0) throw new ApiError(400, "no_changes", "No supported fields provided");
+
+  const now = nowIso();
+  const rev = newId("rev");
+  sets.push("revision_token = ?", "version = version + 1", "updated_at = ?");
+  binds.push(rev, now, id, ws, existing.version);
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE cards SET ${sets.join(", ")}
+        WHERE id = ? AND workspace_id = ? AND version = ?
+        RETURNING *`,
+    ).bind(...binds),
+    auditStmt(env.DB, ws, actor, "card.update", id, { fields }),
+  ]);
+  const updated = (results[0]?.results?.[0] ?? null) as CardRow | null;
+  if (!updated) {
+    throw new ApiError(409, "version_conflict", "Card changed while updating");
+  }
+  return presentCard(updated);
+}
+
+async function deleteCard(env: Env, user: AuthUser, cardId: string): Promise<string> {
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = cardId.trim();
+  if (!id) throw new ApiError(400, "invalid_card_id", "card_id is required");
+
+  const existing = await env.DB.prepare("SELECT id FROM cards WHERE id = ? AND workspace_id = ?")
+    .bind(id, ws)
+    .first<{ id: string }>();
+  if (!existing) throw new ApiError(404, "not_found", "Card not found");
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM card_dependencies
+        WHERE (blocked_id = ? OR blocker_id = ?)
+          AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND workspace_id = ?)`,
+    ).bind(id, id, id, ws),
+    env.DB.prepare("DELETE FROM cards WHERE id = ? AND workspace_id = ?").bind(id, ws),
+    auditStmt(env.DB, ws, actor, "card.delete", id, {}),
+  ]);
+  if (Number(results[1]?.meta?.changes ?? 0) === 0) {
+    throw new ApiError(404, "not_found", "Card not found");
+  }
+  return id;
+}
+
+async function reviewCard(
+  env: Env,
+  user: AuthUser,
+  cardId: string,
+  input: Record<string, unknown>,
+): Promise<{ card: CardRecord; action: string; message?: MessageRecord | null; standard?: StandardRecord | null }> {
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = cardId.trim();
+  if (!id) throw new ApiError(400, "invalid_card_id", "card_id is required");
+
+  const rawAction = asString(input.action ?? input.verdict ?? input.decision).toLowerCase();
+  let nextStatus: CardRecord["status"] | null = null;
+  let canonicalAction = rawAction;
+
+  switch (rawAction) {
+    case "approve":
+    case "approved":
+    case "done":
+      nextStatus = "done";
+      canonicalAction = "approve";
+      break;
+    case "return":
+    case "revise":
+    case "backlog":
+    case "todo":
+      nextStatus = "todo";
+      canonicalAction = "return";
+      break;
+    case "revert":
+    case "ready":
+      nextStatus = "ready";
+      canonicalAction = "revert";
+      break;
+    case "block":
+    case "blocked":
+      nextStatus = "blocked";
+      canonicalAction = "block";
+      break;
+    default:
+      nextStatus = null;
+  }
+
+  if (!nextStatus) {
+    throw new ApiError(
+      400,
+      "invalid_action",
+      "action must be one of: approve, return, revise, revert, block",
+    );
+  }
+
+  const card = await env.DB.prepare("SELECT * FROM cards WHERE id = ? AND workspace_id = ?")
+    .bind(id, ws)
+    .first<CardRow>();
+  if (!card) throw new ApiError(404, "not_found", "Card not found");
+
+  const expectedVersion = input.version === undefined ? card.version : Number(input.version);
+  if (!Number.isInteger(expectedVersion) || expectedVersion !== card.version) {
+    throw new ApiError(409, "version_conflict", "Card changed before review decision could be applied", {
+      current_version: card.version,
+    });
+  }
+
+  const feedback = optionalString(input.feedback ?? input.note, 4000);
+  const promote = input.promote_to_standard === true;
+  const standardTitle = optionalString(input.standard_title, 300) ?? (promote ? card.title : null);
+  const now = nowIso();
+  const rev = newId("rev");
+  const clearLease = nextStatus !== "blocked";
+
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(
+      `UPDATE cards
+          SET status = ?,
+              lease_agent = CASE WHEN ? THEN NULL ELSE lease_agent END,
+              lease_expires_at = CASE WHEN ? THEN NULL ELSE lease_expires_at END,
+              snoozed_until = NULL,
+              revision_token = ?,
+              version = version + 1,
+              updated_at = ?
+        WHERE id = ? AND workspace_id = ? AND version = ?
+        RETURNING *`,
+    ).bind(nextStatus, clearLease ? 1 : 0, clearLease ? 1 : 0, rev, now, id, ws, expectedVersion),
+    auditStmt(env.DB, ws, actor, "card.review", id, {
+      action: canonicalAction,
+      previous_status: card.status,
+      next_status: nextStatus,
+      feedback,
+      promote_to_standard: promote,
+    }),
+  ];
+
+  const hasFeedbackMessage = Boolean(feedback && card.lease_agent && (canonicalAction === "return" || canonicalAction === "block"));
+  const msgIdx = hasFeedbackMessage ? stmts.length : -1;
+  if (hasFeedbackMessage && card.lease_agent && feedback) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO messages
+           (id, workspace_id, thread_id, card_id, from_handle, to_handle, command, body, status, created_at, updated_at)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 'unread', ?, ?)
+         RETURNING seq, id, thread_id, card_id, from_handle, to_handle, command, body, status, created_at, updated_at`,
+      ).bind(newId("msg"), ws, id, actor, card.lease_agent, `review:${canonicalAction}`, feedback, now, now),
+    );
+  }
+
+  const stdIdx = promote && standardTitle ? stmts.length : -1;
+  if (promote && standardTitle) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO standards (id, workspace_id, title, body, tags, status, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
+         RETURNING id, title, body, tags, status, created_by, created_at, updated_at`,
+      ).bind(
+        newId("std"),
+        ws,
+        standardTitle,
+        feedback ?? card.description ?? card.title,
+        JSON.stringify([`card:${card.id}`]),
+        actor,
+        now,
+        now,
+      ),
+    );
+  }
+
+  const results = await env.DB.batch(stmts);
+  const updated = (results[0]?.results?.[0] ?? null) as CardRow | null;
+  if (!updated) {
+    throw new ApiError(409, "version_conflict", "Card changed while applying review verdict");
+  }
+  const message = msgIdx >= 0 ? ((results[msgIdx]?.results?.[0] ?? null) as MessageRecord | null) : null;
+  const stdRow = stdIdx >= 0 ? ((results[stdIdx]?.results?.[0] ?? null) as StandardRow | null) : null;
+  return {
+    card: presentCard(updated),
+    action: canonicalAction,
+    ...(message ? { message } : {}),
+    ...(stdRow ? { standard: presentStandard(stdRow) } : {}),
+  };
+}
+
+// ---------- Standards CRUD ----------
+
+async function listStandardsAll(
+  env: Env,
+  user: AuthUser,
+  opts: { query?: string; status?: string; limit?: unknown } = {},
+): Promise<StandardRecord[]> {
+  const ws = workspaceIdOf(user);
+  const limit = parseIntClamped(opts.limit, 100, 1, 200);
+  const statusRaw = opts.status?.trim().toLowerCase() ?? "active";
+  const conditions: string[] = ["workspace_id = ?"];
+  const binds: (string | number)[] = [ws];
+
+  if (statusRaw !== "all") {
+    if (!isOneOf(statusRaw, STANDARD_STATUSES)) {
+      throw new ApiError(400, "invalid_status", "status must be active, archived, or all");
+    }
+    conditions.push("status = ?");
+    binds.push(statusRaw);
+  }
+  if (opts.query?.trim()) {
+    const like = `%${escapeLike(opts.query.trim())}%`;
+    conditions.push("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR tags LIKE ? ESCAPE '\\')");
+    binds.push(like, like, like);
+  }
+
+  const res = await env.DB.prepare(
+    `SELECT id, title, body, tags, status, created_by, created_at, updated_at
+       FROM standards
+      WHERE ${conditions.join(" AND ")}
+      ORDER BY updated_at DESC
+      LIMIT ?`,
+  )
+    .bind(...binds, limit)
+    .all<StandardRow>();
+  return (res.results ?? []).map(presentStandard);
+}
+
+async function createStandard(
+  env: Env,
+  user: AuthUser,
+  input: Record<string, unknown>,
+): Promise<StandardRecord> {
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
+  const actor = actorHandle(user);
+  const title = optionalString(input.title, 300);
+  if (!title) throw new ApiError(400, "invalid_title", "title is required");
+  const body = typeof input.body === "string" ? input.body.slice(0, 100_000) : "";
+  if (!body.trim()) throw new ApiError(400, "invalid_body", "body is required");
+  const statusRaw = input.status === undefined ? "active" : asString(input.status).toLowerCase();
+  if (!isOneOf(statusRaw, STANDARD_STATUSES)) {
+    throw new ApiError(400, "invalid_status", "status must be active or archived");
+  }
+  const tags = normalizeTags(input.tags);
+  const id = newId("std");
+  const now = nowIso();
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO standards (id, workspace_id, title, body, tags, status, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING id, title, body, tags, status, created_by, created_at, updated_at`,
+    ).bind(id, ws, title, body, JSON.stringify(tags), statusRaw, actor, now, now),
+    auditStmt(env.DB, ws, actor, "standard.create", id, { title, tags }),
+  ]);
+  const row = (results[0]?.results?.[0] ?? null) as StandardRow | null;
+  if (!row) throw new ApiError(500, "insert_failed", "Failed to create standard");
+  return presentStandard(row);
+}
+
+async function updateStandard(
+  env: Env,
+  user: AuthUser,
+  standardId: string,
+  input: Record<string, unknown>,
+): Promise<StandardRecord> {
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = standardId.trim();
+  if (!id) throw new ApiError(400, "invalid_id", "standard id is required");
+
+  const sets: string[] = [];
+  const binds: (string | number | null)[] = [];
+  if (input.title !== undefined) {
+    const title = optionalString(input.title, 300);
+    if (!title) throw new ApiError(400, "invalid_title", "title cannot be empty");
+    sets.push("title = ?");
+    binds.push(title);
+  }
+  if (input.body !== undefined) {
+    if (typeof input.body !== "string" || !input.body.trim()) {
+      throw new ApiError(400, "invalid_body", "body must be a non-empty string");
+    }
+    sets.push("body = ?");
+    binds.push(input.body.slice(0, 100_000));
+  }
+  if (input.tags !== undefined) {
+    sets.push("tags = ?");
+    binds.push(JSON.stringify(normalizeTags(input.tags)));
+  }
+  if (input.status !== undefined) {
+    const statusRaw = asString(input.status).toLowerCase();
+    if (!isOneOf(statusRaw, STANDARD_STATUSES)) {
+      throw new ApiError(400, "invalid_status", "status must be active or archived");
+    }
+    sets.push("status = ?");
+    binds.push(statusRaw);
+  }
+  if (sets.length === 0) throw new ApiError(400, "no_changes", "No supported fields provided");
+
+  sets.push("updated_at = ?");
+  binds.push(nowIso(), id, ws);
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE standards SET ${sets.join(", ")}
+        WHERE id = ? AND workspace_id = ?
+        RETURNING id, title, body, tags, status, created_by, created_at, updated_at`,
+    ).bind(...binds),
+    auditStmt(env.DB, ws, actor, "standard.update", id, {}),
+  ]);
+  const row = (results[0]?.results?.[0] ?? null) as StandardRow | null;
+  if (!row) throw new ApiError(404, "not_found", "Standard not found");
+  return presentStandard(row);
+}
+
+async function deleteStandard(env: Env, user: AuthUser, standardId: string): Promise<string> {
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = standardId.trim();
+  if (!id) throw new ApiError(400, "invalid_id", "standard id is required");
+
+  const results = await env.DB.batch([
+    env.DB.prepare("DELETE FROM standards WHERE id = ? AND workspace_id = ?").bind(id, ws),
+    auditStmt(env.DB, ws, actor, "standard.delete", id, {}),
+  ]);
+  if (Number(results[0]?.meta?.changes ?? 0) === 0) {
+    throw new ApiError(404, "not_found", "Standard not found");
+  }
+  return id;
+}
+
+// ---------- Indian SME Compliance Presets ----------
+
+function listCompliancePresetsCatalog(): CompliancePresetInfo[] {
+  const today = todayInIndia();
+  return COMPLIANCE_PRESETS.map((p) => ({
+    key: p.key,
+    label: p.label,
+    pack: p.pack,
+    rule: p.rule,
+    next_due_date: p.first(today),
+    description: p.description,
+  }));
+}
+
+async function applyCompliancePresets(
+  env: Env,
+  user: AuthUser,
+  input: Record<string, unknown>,
+): Promise<{ added: number; skipped: number; tasks: CompanyTaskRecord[]; skipped_labels: string[] }> {
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
+  const actor = actorHandle(user);
+
+  const rawKeys: string[] = [];
+  if (typeof input.pack === "string" && input.pack.trim()) {
+    const alias = COMPLIANCE_PACK_ALIASES[input.pack.trim().toLowerCase()];
+    if (!alias) {
+      throw new ApiError(400, "invalid_pack", `Unknown preset pack: ${input.pack}`);
+    }
+    rawKeys.push(...alias);
+  }
+  if (typeof input.preset === "string" && input.preset.trim()) {
+    rawKeys.push(input.preset.trim().toLowerCase());
+  }
+  if (Array.isArray(input.presets)) {
+    for (const item of input.presets) {
+      if (typeof item === "string" && item.trim()) {
+        const key = item.trim().toLowerCase();
+        const alias = COMPLIANCE_PACK_ALIASES[key];
+        if (alias) rawKeys.push(...alias);
+        else rawKeys.push(key);
+      }
+    }
+  }
+
+  const wantedKeys = [...new Set(rawKeys)];
+  if (wantedKeys.length === 0) {
+    throw new ApiError(400, "invalid_presets", "Provide presets array, preset string, or pack name");
+  }
+
+  const selected = COMPLIANCE_PRESETS.filter((p) => wantedKeys.includes(p.key));
+  const unknown = wantedKeys.filter((k) => !COMPLIANCE_PRESETS.some((p) => p.key === k));
+  if (unknown.length > 0 || selected.length === 0) {
+    throw new ApiError(400, "invalid_presets", `Unknown compliance preset(s): ${unknown.join(", ")}`);
+  }
+
+  const companyId = optionalString(input.company_id, 120);
+  if (companyId) {
+    const company = await env.DB.prepare("SELECT id FROM companies WHERE id = ? AND workspace_id = ?")
+      .bind(companyId, ws)
+      .first<{ id: string }>();
+    if (!company) throw new ApiError(400, "invalid_company_id", "company_id does not match a company");
+  }
+  const owner = optionalString(input.owner, 40);
+
+  const existingRes = await env.DB.prepare(
+    companyId
+      ? "SELECT title FROM company_tasks WHERE workspace_id = ? AND deleted_at IS NULL AND stage <> 'done' AND company_id = ?"
+      : "SELECT title FROM company_tasks WHERE workspace_id = ? AND deleted_at IS NULL AND stage <> 'done' AND company_id IS NULL",
+  )
+    .bind(...(companyId ? [ws, companyId] : [ws]))
+    .all<{ title: string }>();
+  const taken = new Set((existingRes.results ?? []).map((r) => r.title));
+
+  const toCreate = selected.filter((p) => !taken.has(p.label));
+  const skippedLabels = selected.filter((p) => taken.has(p.label)).map((p) => p.label);
+
+  if (toCreate.length === 0) {
+    return { added: 0, skipped: skippedLabels.length, tasks: [], skipped_labels: skippedLabels };
+  }
+
+  const today = todayInIndia();
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = toCreate.map((preset) => {
+    const due = preset.first(today);
+    const dueDay = Number.parseInt(due.slice(8), 10);
+    return env.DB.prepare(
+      `INSERT INTO company_tasks
+         (id, workspace_id, title, company_id, category, kind, link, owner, stage, priority,
+          due_date, due_day, repeat_rule, note, proof, steps, done_at, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'Compliance', 'work', '', ?, 'todo', 'normal', ?, ?, ?, ?, '', '[]', NULL, ?, ?, ?)
+       RETURNING *`,
+    ).bind(
+      newId("task"),
+      ws,
+      preset.label,
+      companyId,
+      owner,
+      due,
+      dueDay,
+      preset.rule,
+      `${preset.description} ${COMPLIANCE_NOTE}`,
+      actor,
+      now,
+      now,
+    );
+  });
+  stmts.push(
+    auditStmt(env.DB, ws, actor, "company_task.presets", companyId, {
+      presets: toCreate.map((p) => p.key),
+    }),
+  );
+
+  const results = await env.DB.batch(stmts);
+  const createdTasks: CompanyTaskRecord[] = [];
+  for (let i = 0; i < toCreate.length; i += 1) {
+    const row = (results[i]?.results?.[0] ?? null) as CompanyTaskRow | null;
+    if (row) createdTasks.push(presentTask(row));
+  }
+
+  return {
+    added: createdTasks.length,
+    skipped: skippedLabels.length,
+    tasks: createdTasks,
+    skipped_labels: skippedLabels,
+  };
+}
+
+// ---------- Factory & Ship Matrix ----------
+
+async function computeFactory(env: Env, user: AuthUser, windowHoursRaw?: unknown) {
+  const ws = workspaceIdOf(user);
+  const windowHours = parseIntClamped(windowHoursRaw, 24, 1, 168);
+  const [summary, projects, cardGroupRes, recentEvents] = await Promise.all([
+    computeSummary(env, user, windowHours),
+    listProjects(env, user),
+    env.DB.prepare(
+      `SELECT project_id, status, COUNT(*) AS n
+         FROM cards
+        WHERE workspace_id = ?
+        GROUP BY project_id, status`,
+    )
+      .bind(ws)
+      .all<{ project_id: string | null; status: string; n: number }>(),
+    listOpsEvents(env, user, { limit: 40 }),
+  ]);
+
+  const byProject = new Map<string, ShipMatrixRow["counts"]>();
+  const emptyCounts = (): ShipMatrixRow["counts"] => ({
+    triage: 0,
+    todo: 0,
+    ready: 0,
+    running: 0,
+    blocked: 0,
+    review: 0,
+    done: 0,
+    total: 0,
+  });
+
+  for (const row of cardGroupRes.results ?? []) {
+    const key = row.project_id ?? "__unassigned__";
+    const bucket = byProject.get(key) ?? emptyCounts();
+    const n = Number(row.n ?? 0);
+    if (row.status in bucket) {
+      bucket[row.status as keyof ShipMatrixRow["counts"]] = n;
+    }
+    bucket.total += n;
+    byProject.set(key, bucket);
+  }
+
+  const cutoffIso = new Date(Date.now() - windowHours * 3_600_000).toISOString();
+  const eventsByRepo = new Map<
+    string,
+    { count: number; last_at: string; last_kind: string; last_title: string }
+  >();
+  for (const ev of recentEvents) {
+    if (ev.received_at < cutoffIso || !ev.repo) continue;
+    const prev = eventsByRepo.get(ev.repo);
+    if (!prev) {
+      eventsByRepo.set(ev.repo, {
+        count: 1,
+        last_at: ev.received_at,
+        last_kind: ev.kind,
+        last_title: ev.title,
+      });
+    } else {
+      prev.count += 1;
+    }
+  }
+
+  const shipMatrix: ShipMatrixRow[] = projects.map((p) => {
+    const counts = byProject.get(p.id) ?? emptyCounts();
+    const progressPct = counts.total > 0 ? Math.round((counts.done / counts.total) * 100) : 0;
+    const repoEv = p.repo ? eventsByRepo.get(p.repo) : undefined;
+    return {
+      project_id: p.id,
+      project_name: p.name,
+      slug: p.slug,
+      repo: p.repo,
+      color: p.color,
+      status: p.status,
+      counts,
+      progress_pct: progressPct,
+      recent_events_24h: repoEv?.count ?? 0,
+      last_event_at: repoEv?.last_at ?? null,
+      last_event_kind: repoEv?.last_kind ?? null,
+      last_event_title: repoEv?.last_title ?? null,
+    };
+  });
+
+  const unassigned = byProject.get("__unassigned__");
+  if (unassigned && unassigned.total > 0) {
+    shipMatrix.push({
+      project_id: null,
+      project_name: "Unassigned",
+      slug: "unassigned",
+      repo: null,
+      color: "#64748B",
+      status: "active",
+      counts: unassigned,
+      progress_pct: Math.round((unassigned.done / unassigned.total) * 100),
+      recent_events_24h: 0,
+      last_event_at: null,
+      last_event_kind: null,
+      last_event_title: null,
+    });
+  }
+
+  let repoShip: Array<Record<string, unknown>> = [];
+  try {
+    const shipRes = await env.DB.prepare(
+      `SELECT repo, product, deploy_target, default_branch, last_event_at, last_event_type, last_error, open_prs, failing_checks, updated_at
+         FROM repo_ship_status
+        WHERE workspace_id = ?
+        ORDER BY COALESCE(last_event_at, updated_at) DESC
+        LIMIT 100`,
+    )
+      .bind(ws)
+      .all<Record<string, unknown>>();
+    repoShip = shipRes.results ?? [];
+  } catch {
+    // Table may not exist in older D1 workspaces; skip cleanly.
+  }
+
+  const needsYou = summary.cards.review + summary.approvals.pending;
+  const blocked = summary.cards.blocked;
+
+  return {
+    window_hours: windowHours,
+    stages: summary.stages,
+    merges_per_hour: summary.merges_per_hour,
+    break_fix_ratio: summary.break_fix_ratio,
+    queue: {
+      needs_you: needsYou,
+      blocked,
+      total: needsYou + blocked,
+    },
+    ship_matrix: shipMatrix,
+    repo_ship: repoShip,
+    repos: summary.repos,
+    recent_events: recentEvents.filter((e) => e.received_at >= cutoffIso),
+    totals: {
+      documents: summary.documents,
+      standards: summary.standards,
+      projects: summary.projects,
+      open_tasks: summary.open_tasks,
+      cards: summary.cards.total,
+      runs_active: summary.runs.running + summary.runs.queued,
+      approvals_pending: summary.approvals.pending,
+      events_24h: summary.events.recent_window,
+      events_total_approx: summary.events.total_approx,
+    },
+    generated_at: nowIso(),
+  };
+}
+
+// ---------- Schedules & Fleet ----------
+
+async function listSchedules(env: Env, user: AuthUser): Promise<ScheduleRecord[]> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const bbRes = await env.DB.prepare(
+    `SELECT * FROM bb_schedules WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 200`,
+  )
+    .bind(ws)
+    .all<BbScheduleRow>();
+  const schedules: ScheduleRecord[] = (bbRes.results ?? []).map(presentBbSchedule);
+
+  try {
+    const legacyRes = await env.DB.prepare(
+      `SELECT id, name, cron, from_handle, to_handle, command, body, enabled, last_run_at, next_run_at, created_by, created_at, updated_at
+         FROM schedules
+        WHERE workspace_id = ?
+        ORDER BY created_at DESC
+        LIMIT 100`,
+    )
+      .bind(ws)
+      .all<LegacyScheduleRow>();
+    for (const row of legacyRes.results ?? []) {
+      schedules.push({
+        id: row.id,
+        name: row.name || `${row.to_handle} (${row.cron})`,
+        cron: row.cron,
+        target: row.to_handle,
+        command: row.command,
+        payload: row.body,
+        enabled: row.enabled === 1,
+        last_run_at: row.last_run_at,
+        next_run_at: row.next_run_at,
+        created_by: row.created_by,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        source: "snxwboard",
+      });
+    }
+  } catch {
+    // Legacy schedules table optional; ignore if absent.
+  }
+  return schedules;
+}
+
+async function createSchedule(
+  env: Env,
+  user: AuthUser,
+  input: Record<string, unknown>,
+): Promise<ScheduleRecord> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
+  const actor = actorHandle(user);
+  const cron = optionalString(input.cron, 120);
+  if (!cron || !isValidCronExpr(cron)) {
+    throw new ApiError(400, "invalid_cron", "cron must be a valid 5-field expression (e.g. '0 9 * * 1-5')");
+  }
+  const target = optionalString(input.target ?? input.to_handle, 120);
+  if (!target) throw new ApiError(400, "invalid_target", "target (or to_handle) is required");
+  const name = optionalString(input.name, 200) ?? `${target} (${cron})`;
+  const command = optionalString(input.command, 200);
+  const payloadRaw = input.payload ?? input.body ?? "";
+  const payload =
+    typeof payloadRaw === "string" ? payloadRaw.slice(0, 32_000) : JSON.stringify(payloadRaw).slice(0, 32_000);
+  const enabled = input.enabled === false || input.enabled === 0 ? 0 : 1;
+  const id = newId("sch");
+  const now = nowIso();
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO bb_schedules
+         (id, workspace_id, name, cron, target, command, payload, enabled, last_run_at, next_run_at, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+       RETURNING *`,
+    ).bind(id, ws, name, cron, target, command, payload, enabled, actor, now, now),
+    auditStmt(env.DB, ws, actor, "schedule.create", id, { name, cron, target }),
+  ]);
+  const row = (results[0]?.results?.[0] ?? null) as BbScheduleRow | null;
+  if (!row) throw new ApiError(500, "insert_failed", "Failed to create schedule");
+  return presentBbSchedule(row);
+}
+
+async function updateSchedule(
+  env: Env,
+  user: AuthUser,
+  scheduleId: string,
+  input: Record<string, unknown>,
+): Promise<ScheduleRecord> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = scheduleId.trim();
+  if (!id) throw new ApiError(400, "invalid_id", "schedule id is required");
+
+  const sets: string[] = [];
+  const binds: (string | number | null)[] = [];
+  if (input.name !== undefined) {
+    const name = optionalString(input.name, 200);
+    if (!name) throw new ApiError(400, "invalid_name", "name cannot be empty");
+    sets.push("name = ?");
+    binds.push(name);
+  }
+  if (input.cron !== undefined) {
+    const cron = optionalString(input.cron, 120);
+    if (!cron || !isValidCronExpr(cron)) {
+      throw new ApiError(400, "invalid_cron", "cron must be a valid 5-field expression");
+    }
+    sets.push("cron = ?");
+    binds.push(cron);
+  }
+  if (input.target !== undefined || input.to_handle !== undefined) {
+    const target = optionalString(input.target ?? input.to_handle, 120);
+    if (!target) throw new ApiError(400, "invalid_target", "target cannot be empty");
+    sets.push("target = ?");
+    binds.push(target);
+  }
+  if (input.command !== undefined) {
+    sets.push("command = ?");
+    binds.push(optionalString(input.command, 200));
+  }
+  if (input.payload !== undefined || input.body !== undefined) {
+    const raw = input.payload ?? input.body;
+    sets.push("payload = ?");
+    binds.push(typeof raw === "string" ? raw.slice(0, 32_000) : JSON.stringify(raw ?? "").slice(0, 32_000));
+  }
+  if (input.enabled !== undefined) {
+    sets.push("enabled = ?");
+    binds.push(input.enabled === true || input.enabled === 1 ? 1 : 0);
+  }
+  if (sets.length === 0) throw new ApiError(400, "no_changes", "No supported fields provided");
+
+  sets.push("updated_at = ?");
+  binds.push(nowIso(), id, ws);
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE bb_schedules SET ${sets.join(", ")} WHERE id = ? AND workspace_id = ? RETURNING *`,
+    ).bind(...binds),
+    auditStmt(env.DB, ws, actor, "schedule.update", id, {}),
+  ]);
+  const row = (results[0]?.results?.[0] ?? null) as BbScheduleRow | null;
+  if (!row) throw new ApiError(404, "not_found", "Schedule not found");
+  return presentBbSchedule(row);
+}
+
+async function deleteSchedule(env: Env, user: AuthUser, scheduleId: string): Promise<string> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = scheduleId.trim();
+  if (!id) throw new ApiError(400, "invalid_id", "schedule id is required");
+
+  const results = await env.DB.batch([
+    env.DB.prepare("DELETE FROM bb_schedules WHERE id = ? AND workspace_id = ?").bind(id, ws),
+    auditStmt(env.DB, ws, actor, "schedule.delete", id, {}),
+  ]);
+  if (Number(results[0]?.meta?.changes ?? 0) === 0) {
+    throw new ApiError(404, "not_found", "Schedule not found in bb_schedules");
+  }
+  return id;
+}
+
+async function getFleetSnapshot(env: Env, user: AuthUser) {
+  const ws = workspaceIdOf(user);
+  const [runs, leasedRes, schedules] = await Promise.all([
+    listRuns(env, user, { limit: 40 }),
+    env.DB.prepare(
+      `SELECT * FROM cards
+        WHERE workspace_id = ? AND lease_agent IS NOT NULL AND status <> 'done'
+        ORDER BY updated_at DESC
+        LIMIT 50`,
+    )
+      .bind(ws)
+      .all<CardRow>(),
+    listSchedules(env, user),
+  ]);
+
+  const leasedCards = (leasedRes.results ?? []).map(presentCard);
+  const agentsMap = new Map<string, FleetAgentSummary>();
+
+  for (const r of runs) {
+    const key = r.agent || r.actor || "agent";
+    const isRunning = r.status === "running";
+    const isQueued = r.status === "queued";
+    const prev = agentsMap.get(key);
+    if (!prev) {
+      agentsMap.set(key, {
+        agent: key,
+        status: isRunning ? "running" : isQueued ? "queued" : "idle",
+        active_runs: isRunning || isQueued ? 1 : 0,
+        leased_cards: 0,
+        last_repo: r.repo,
+        last_branch: r.branch,
+        last_seen_at: r.updated_at || r.started_at,
+        source: "runs",
+      });
+    } else {
+      if (isRunning || isQueued) prev.active_runs += 1;
+      if (isRunning) prev.status = "running";
+      else if (isQueued && prev.status === "idle") prev.status = "queued";
+      if ((r.updated_at || r.started_at) > (prev.last_seen_at ?? "")) {
+        prev.last_seen_at = r.updated_at || r.started_at;
+        prev.last_repo = r.repo;
+        prev.last_branch = r.branch;
+      }
+    }
+  }
+
+  for (const c of leasedCards) {
+    const key = c.lease_agent!;
+    const prev = agentsMap.get(key);
+    if (!prev) {
+      agentsMap.set(key, {
+        agent: key,
+        status: c.status === "running" ? "running" : "online",
+        active_runs: 0,
+        leased_cards: 1,
+        last_repo: null,
+        last_branch: null,
+        last_seen_at: c.updated_at,
+        source: "cards",
+      });
+    } else {
+      prev.leased_cards += 1;
+      if (prev.status === "idle") prev.status = "online";
+      if (c.updated_at > (prev.last_seen_at ?? "")) prev.last_seen_at = c.updated_at;
+    }
+  }
+
+  try {
+    const presenceRes = await env.DB.prepare(
+      `SELECT handle, status, repo, branch, updated_at
+         FROM presence
+        WHERE workspace_id = ?
+        ORDER BY updated_at DESC
+        LIMIT 50`,
+    )
+      .bind(ws)
+      .all<{ handle: string; status: string; repo: string | null; branch: string | null; updated_at: string }>();
+    for (const p of presenceRes.results ?? []) {
+      const prev = agentsMap.get(p.handle);
+      const status: FleetAgentSummary["status"] =
+        p.status === "running" ? "running" : p.status === "online" || p.status === "waiting_for_you" ? "online" : "idle";
+      if (!prev) {
+        agentsMap.set(p.handle, {
+          agent: p.handle,
+          status,
+          active_runs: 0,
+          leased_cards: 0,
+          last_repo: p.repo,
+          last_branch: p.branch,
+          last_seen_at: p.updated_at,
+          source: "presence",
+        });
+      } else if (p.updated_at > (prev.last_seen_at ?? "")) {
+        prev.last_seen_at = p.updated_at;
+        prev.last_repo = prev.last_repo ?? p.repo;
+        prev.last_branch = prev.last_branch ?? p.branch;
+      }
+    }
+  } catch {
+    // Presence table optional.
+  }
+
+  const agents = [...agentsMap.values()].sort((a, b) => {
+    const rank = (s: FleetAgentSummary["status"]) => (s === "running" ? 0 : s === "queued" ? 1 : s === "online" ? 2 : 3);
+    return rank(a.status) - rank(b.status) || (b.last_seen_at ?? "").localeCompare(a.last_seen_at ?? "");
+  });
+
+  const activeRuns = runs.filter((r) => r.status === "running" || r.status === "queued");
+  return {
+    agents,
+    runs,
+    leased_cards: leasedCards,
+    schedules,
+    counts: {
+      agents_total: agents.length,
+      agents_online: agents.filter((a) => a.status !== "idle").length,
+      runs_active: activeRuns.filter((r) => r.status === "running").length,
+      runs_queued: activeRuns.filter((r) => r.status === "queued").length,
+      cards_leased: leasedCards.length,
+      schedules_enabled: schedules.filter((s) => s.enabled).length,
+      schedules_total: schedules.length,
+    },
+    generated_at: nowIso(),
+  };
+}
+
+// ---------- Quick Capture ----------
+
+async function quickCapture(env: Env, user: AuthUser, input: Record<string, unknown>) {
+  const rawKind = asString(input.kind ?? input.type ?? input.target).toLowerCase();
+  switch (rawKind) {
+    case "note":
+    case "doc":
+    case "document":
+    case "brain": {
+      const saved = await saveDocument(env, user, {
+        ...input,
+        body: input.body ?? input.description ?? input.note ?? "",
+      });
+      return { kind: "note" as const, id: saved.document.id, document: saved.document };
+    }
+    case "task":
+    case "company_task": {
+      const task = await createCompanyTask(env, user, {
+        ...input,
+        note: input.note ?? input.body ?? input.description ?? "",
+      });
+      return { kind: "task" as const, id: task.id, task };
+    }
+    case "card":
+    case "delivery_card":
+    case "kanban": {
+      const card = await createCard(env, user, {
+        ...input,
+        description: input.description ?? input.body ?? input.note ?? null,
+      });
+      return { kind: "card" as const, id: card.id, card };
+    }
+    default:
+      throw new ApiError(400, "invalid_kind", "kind must be 'note', 'task', or 'card'");
+  }
+}
+
+// ---------- Self-Serve Personal MCP API Keys ----------
+
+async function listApiKeys(env: Env, user: AuthUser, includeRevoked = false): Promise<ApiKeyRecord[]> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const res = await env.DB.prepare(
+    includeRevoked
+      ? `SELECT id, label, prefix, owner_email, owner_name, created_by, last_used_at, revoked_at, expires_at, created_at
+           FROM bb_api_keys
+          WHERE workspace_id = ?
+          ORDER BY created_at DESC
+          LIMIT 200`
+      : `SELECT id, label, prefix, owner_email, owner_name, created_by, last_used_at, revoked_at, expires_at, created_at
+           FROM bb_api_keys
+          WHERE workspace_id = ? AND revoked_at IS NULL
+          ORDER BY created_at DESC
+          LIMIT 200`,
+  )
+    .bind(ws)
+    .all<ApiKeyRow>();
+  return (res.results ?? []).map(presentApiKey);
+}
+
+async function createApiKey(
+  env: Env,
+  user: AuthUser,
+  input: Record<string, unknown>,
+): Promise<{ api_key: ApiKeyRecord; key: string; warning: string }> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
+  const actor = actorHandle(user);
+  const label = optionalString(input.label ?? input.name, 120);
+  if (!label) throw new ApiError(400, "invalid_label", "label is required");
+
+  let expiresAt: string | null = optionalString(input.expires_at, 64);
+  if (expiresAt && !Number.isFinite(Date.parse(expiresAt))) {
+    throw new ApiError(400, "invalid_expires_at", "expires_at must be a valid ISO timestamp");
+  }
+  if (!expiresAt && input.expires_in_days !== undefined && input.expires_in_days !== null && input.expires_in_days !== "") {
+    const days = parseIntClamped(input.expires_in_days, 0, 1, 3650);
+    if (days > 0) {
+      expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
+    }
+  }
+
+  const plaintextKey = `bb_live_${randomHex(24)}`;
+  const prefix = plaintextKey.slice(0, 16);
+  const keyHash = await sha256Hex(plaintextKey);
+  const id = newId("key");
+  const now = nowIso();
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO bb_api_keys
+         (id, workspace_id, label, prefix, key_hash, owner_email, owner_name, created_by, last_used_at, revoked_at, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+       RETURNING id, label, prefix, owner_email, owner_name, created_by, last_used_at, revoked_at, expires_at, created_at`,
+    ).bind(id, ws, label, prefix, keyHash, user.email, user.name, actor, expiresAt, now),
+    auditStmt(env.DB, ws, actor, "api_key.create", id, { label, prefix, expires_at: expiresAt }),
+  ]);
+
+  const row = (results[0]?.results?.[0] ?? null) as ApiKeyRow | null;
+  if (!row) throw new ApiError(500, "insert_failed", "Failed to create API key");
+  return {
+    api_key: presentApiKey(row),
+    key: plaintextKey,
+    warning: "Copy this key now. Only its SHA-256 hash is stored and it cannot be displayed again.",
+  };
+}
+
+async function revokeApiKey(env: Env, user: AuthUser, keyId: string): Promise<string> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = keyId.trim();
+  if (!id) throw new ApiError(400, "invalid_id", "api key id is required");
+
+  const now = nowIso();
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE bb_api_keys SET revoked_at = ?
+        WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL`,
+    ).bind(now, id, ws),
+    auditStmt(env.DB, ws, actor, "api_key.revoke", id, {}),
+  ]);
+  if (Number(results[0]?.meta?.changes ?? 0) === 0) {
+    throw new ApiError(404, "not_found", "API key not found or already revoked");
+  }
+  return id;
+}
+
+// ---------- Workspace Team Management ----------
+
+async function listTeamMembers(env: Env, user: AuthUser): Promise<TeamMemberRecord[]> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const res = await env.DB.prepare(
+    `SELECT id, email, name, role, status, invited_by, created_at, updated_at
+       FROM bb_team_members
+      WHERE workspace_id = ?
+      ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, created_at ASC
+      LIMIT 200`,
+  )
+    .bind(ws)
+    .all<TeamMemberRow>();
+  return res.results ?? [];
+}
+
+async function upsertTeamMember(
+  env: Env,
+  user: AuthUser,
+  input: Record<string, unknown>,
+): Promise<{ member: TeamMemberRecord; created: boolean }> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
+  const actor = actorHandle(user);
+  const emailRaw = optionalString(input.email, 254);
+  if (!emailRaw || !isEmailFormat(emailRaw)) {
+    throw new ApiError(400, "invalid_email", "A valid email is required");
+  }
+  const email = emailRaw.toLowerCase();
+  const name = optionalString(input.name, 120) ?? email.split("@")[0] ?? email;
+  const roleRaw = input.role === undefined ? "member" : asString(input.role).toLowerCase();
+  if (!isOneOf(roleRaw, TEAM_ROLES)) {
+    throw new ApiError(400, "invalid_role", `role must be one of: ${TEAM_ROLES.join(", ")}`);
+  }
+  const statusRaw = input.status === undefined ? "active" : asString(input.status).toLowerCase();
+  if (!isOneOf(statusRaw, TEAM_STATUSES)) {
+    throw new ApiError(400, "invalid_status", `status must be one of: ${TEAM_STATUSES.join(", ")}`);
+  }
+
+  const existing = await env.DB.prepare(
+    "SELECT id FROM bb_team_members WHERE workspace_id = ? AND email = ?",
+  )
+    .bind(ws, email)
+    .first<{ id: string }>();
+
+  const now = nowIso();
+  if (existing) {
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE bb_team_members
+            SET name = ?, role = ?, status = ?, updated_at = ?
+          WHERE id = ? AND workspace_id = ?
+          RETURNING id, email, name, role, status, invited_by, created_at, updated_at`,
+      ).bind(name, roleRaw, statusRaw, now, existing.id, ws),
+      auditStmt(env.DB, ws, actor, "team.update", existing.id, { email, role: roleRaw, status: statusRaw }),
+    ]);
+    const row = (results[0]?.results?.[0] ?? null) as TeamMemberRow | null;
+    if (!row) throw new ApiError(500, "update_failed", "Failed to update team member");
+    return { member: row, created: false };
+  }
+
+  const id = newId("mem");
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO bb_team_members
+         (id, workspace_id, email, name, role, status, invited_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING id, email, name, role, status, invited_by, created_at, updated_at`,
+    ).bind(id, ws, email, name, roleRaw, statusRaw, actor, now, now),
+    auditStmt(env.DB, ws, actor, "team.add", id, { email, role: roleRaw, status: statusRaw }),
+  ]);
+  const row = (results[0]?.results?.[0] ?? null) as TeamMemberRow | null;
+  if (!row) throw new ApiError(500, "insert_failed", "Failed to add team member");
+  return { member: row, created: true };
+}
+
+async function updateTeamMemberById(
+  env: Env,
+  user: AuthUser,
+  memberId: string,
+  input: Record<string, unknown>,
+): Promise<TeamMemberRecord> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const id = memberId.trim();
+  if (!id) throw new ApiError(400, "invalid_id", "member id is required");
+
+  const sets: string[] = [];
+  const binds: (string | number | null)[] = [];
+  if (input.name !== undefined) {
+    const name = optionalString(input.name, 120);
+    if (!name) throw new ApiError(400, "invalid_name", "name cannot be empty");
+    sets.push("name = ?");
+    binds.push(name);
+  }
+  if (input.role !== undefined) {
+    const roleRaw = asString(input.role).toLowerCase();
+    if (!isOneOf(roleRaw, TEAM_ROLES)) {
+      throw new ApiError(400, "invalid_role", `role must be one of: ${TEAM_ROLES.join(", ")}`);
+    }
+    sets.push("role = ?");
+    binds.push(roleRaw);
+  }
+  if (input.status !== undefined) {
+    const statusRaw = asString(input.status).toLowerCase();
+    if (!isOneOf(statusRaw, TEAM_STATUSES)) {
+      throw new ApiError(400, "invalid_status", `status must be one of: ${TEAM_STATUSES.join(", ")}`);
+    }
+    sets.push("status = ?");
+    binds.push(statusRaw);
+  }
+  if (sets.length === 0) throw new ApiError(400, "no_changes", "No supported fields provided");
+
+  sets.push("updated_at = ?");
+  binds.push(nowIso(), id, ws);
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE bb_team_members SET ${sets.join(", ")}
+        WHERE id = ? AND workspace_id = ?
+        RETURNING id, email, name, role, status, invited_by, created_at, updated_at`,
+    ).bind(...binds),
+    auditStmt(env.DB, ws, actor, "team.update", id, {}),
+  ]);
+  const row = (results[0]?.results?.[0] ?? null) as TeamMemberRow | null;
+  if (!row) throw new ApiError(404, "not_found", "Team member not found");
+  return row;
+}
+
+async function deleteTeamMember(env: Env, user: AuthUser, idOrEmail: string): Promise<string> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const key = idOrEmail.trim();
+  if (!key) throw new ApiError(400, "invalid_id", "member id or email is required");
+
+  const existing = await env.DB.prepare(
+    "SELECT id, email FROM bb_team_members WHERE workspace_id = ? AND (id = ? OR lower(email) = lower(?)) LIMIT 1",
+  )
+    .bind(ws, key, key)
+    .first<{ id: string; email: string }>();
+  if (!existing) throw new ApiError(404, "not_found", "Team member not found");
+
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM bb_team_members WHERE id = ? AND workspace_id = ?").bind(existing.id, ws),
+    auditStmt(env.DB, ws, actor, "team.remove", existing.id, { email: existing.email }),
+  ]);
+  return existing.id;
+}
+
+// ---------- BYO Cloudflare Account Integration (AES-GCM encrypted per workspace) ----------
+
+interface CloudflareConnRow {
+  workspace_id: string;
+  account_id: string;
+  token_enc: string;
+  token_prefix: string;
+  label: string | null;
+  connected_by: string | null;
+  updated_at: string;
+}
+
+interface CfApiEnvelope<T> {
+  success?: unknown;
+  result?: T;
+  errors?: Array<{ message?: unknown; code?: unknown }>;
+}
+
+function cfApiErrorMessage(data: CfApiEnvelope<unknown> | null, fallback: string): string {
+  const first = data?.errors?.[0];
+  if (first && typeof first.message === "string" && first.message.trim()) {
+    return first.message.trim().slice(0, 200);
+  }
+  return fallback;
+}
+
+async function fetchCfJson<T>(url: string, apiToken: string): Promise<{ ok: boolean; status: number; data: CfApiEnvelope<T> | null }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${apiToken}`,
+        accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    const parsed = safeJsonParse(text);
+    const data = isRecord(parsed) ? (parsed as CfApiEnvelope<T>) : null;
+    return { ok: res.ok && data?.success === true, status: res.status, data };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Cloudflare API request failed";
+    return { ok: false, status: 502, data: { success: false, errors: [{ message: msg }] } };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getCloudflareConnection(env: Env, user: AuthUser): Promise<CloudflareConnectionRecord> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const row = await env.DB.prepare(
+    `SELECT account_id, token_prefix, label, connected_by, updated_at
+       FROM bb_cloudflare_connections
+      WHERE workspace_id = ?
+      LIMIT 1`,
+  )
+    .bind(ws)
+    .first<Omit<CloudflareConnRow, "workspace_id" | "token_enc">>();
+  if (!row) return { connected: false };
+  return {
+    connected: true,
+    account_id: row.account_id,
+    token_prefix: row.token_prefix,
+    label: row.label,
+    connected_by: row.connected_by,
+    updated_at: row.updated_at,
+  };
+}
+
+async function connectCloudflareAccount(
+  env: Env,
+  user: AuthUser,
+  input: Record<string, unknown>,
+): Promise<CloudflareConnectionRecord & { account_name?: string }> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  await ensureWorkspaceRow(env.DB, user);
+  const actor = actorHandle(user);
+
+  const accountId = optionalString(input.account_id, 64);
+  if (!accountId || !/^[a-fA-F0-9]{16,64}$/.test(accountId)) {
+    throw new ApiError(400, "invalid_account_id", "account_id must be a valid Cloudflare Account ID (hex string)");
+  }
+  const apiToken = optionalString(input.api_token, 512);
+  if (!apiToken || apiToken.length < 16) {
+    throw new ApiError(400, "invalid_api_token", "api_token is required (minimum 16 characters)");
+  }
+  const label = optionalString(input.label, 120);
+
+  // Verify token against Cloudflare API before saving.
+  const verifyRes = await fetchCfJson<{ id?: string; name?: string }>(
+    `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}`,
+    apiToken,
+  );
+  if (!verifyRes.ok) {
+    const errMsg = cfApiErrorMessage(verifyRes.data, "Could not verify Cloudflare Account ID / API Token");
+    throw new ApiError(verifyRes.status === 401 || verifyRes.status === 403 ? 401 : 400, "invalid_cloudflare_credentials", errMsg);
+  }
+
+  const tokenEnc = await encryptWorkspaceSecret(env, ws, apiToken);
+  const tokenPrefix = `${apiToken.slice(0, 8)}...`;
+  const now = nowIso();
+  const accountName =
+    verifyRes.data?.result && typeof verifyRes.data.result.name === "string"
+      ? verifyRes.data.result.name.slice(0, 120)
+      : undefined;
+  const resolvedLabel = label ?? accountName ?? null;
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO bb_cloudflare_connections
+         (workspace_id, account_id, token_enc, token_prefix, label, connected_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(workspace_id) DO UPDATE SET
+         account_id = excluded.account_id,
+         token_enc = excluded.token_enc,
+         token_prefix = excluded.token_prefix,
+         label = excluded.label,
+         connected_by = excluded.connected_by,
+         updated_at = excluded.updated_at`,
+    ).bind(ws, accountId, tokenEnc, tokenPrefix, resolvedLabel, actor, now),
+    auditStmt(env.DB, ws, actor, "integration.cloudflare.connect", accountId, {
+      token_prefix: tokenPrefix,
+      label: resolvedLabel,
+    }),
+  ]);
+
+  return {
+    connected: true,
+    account_id: accountId,
+    ...(accountName ? { account_name: accountName } : {}),
+    token_prefix: tokenPrefix,
+    label: resolvedLabel,
+    connected_by: actor,
+    updated_at: now,
+  };
+}
+
+async function listCloudflareResources(env: Env, user: AuthUser) {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const row = await env.DB.prepare(
+    `SELECT account_id, token_enc, token_prefix, label, updated_at
+       FROM bb_cloudflare_connections
+      WHERE workspace_id = ?
+      LIMIT 1`,
+  )
+    .bind(ws)
+    .first<Omit<CloudflareConnRow, "workspace_id" | "connected_by">>();
+  if (!row) {
+    throw new ApiError(404, "not_connected", "No Cloudflare account is connected to this workspace");
+  }
+
+  const apiToken = await decryptWorkspaceSecret(env, ws, row.token_enc);
+  const encodedAccount = encodeURIComponent(row.account_id);
+  const base = `https://api.cloudflare.com/client/v4/accounts/${encodedAccount}`;
+
+  const [workersRes, d1Res, pagesRes] = await Promise.all([
+    fetchCfJson<Array<{ id?: string; modified_on?: string; created_on?: string }>>(`${base}/workers/scripts`, apiToken),
+    fetchCfJson<Array<{ uuid?: string; name?: string; created_at?: string; num_tables?: number; file_size?: number }>>(`${base}/d1/database?per_page=50`, apiToken),
+    fetchCfJson<Array<{ id?: string; name?: string; subdomain?: string; domains?: string[]; latest_deployment?: { created_on?: string } | null }>>(`${base}/pages/projects?per_page=25`, apiToken),
+  ]);
+
+  const errors: string[] = [];
+  const workers = workersRes.ok && Array.isArray(workersRes.data?.result)
+    ? workersRes.data.result.slice(0, 50).map((w) => ({
+        id: String(w.id ?? ""),
+        modified_on: w.modified_on ?? null,
+        created_on: w.created_on ?? null,
+      }))
+    : (errors.push(`workers: ${cfApiErrorMessage(workersRes.data, "access denied or unavailable")}`), []);
+
+  const d1Databases = d1Res.ok && Array.isArray(d1Res.data?.result)
+    ? d1Res.data.result.slice(0, 50).map((d) => ({
+        uuid: String(d.uuid ?? ""),
+        name: String(d.name ?? ""),
+        created_at: d.created_at ?? null,
+        num_tables: typeof d.num_tables === "number" ? d.num_tables : null,
+        file_size: typeof d.file_size === "number" ? d.file_size : null,
+      }))
+    : (errors.push(`d1: ${cfApiErrorMessage(d1Res.data, "access denied or unavailable")}`), []);
+
+  const pagesProjects = pagesRes.ok && Array.isArray(pagesRes.data?.result)
+    ? pagesRes.data.result.slice(0, 50).map((p) => ({
+        id: String(p.id ?? p.name ?? ""),
+        name: String(p.name ?? ""),
+        subdomain: p.subdomain ?? null,
+        domains: Array.isArray(p.domains) ? p.domains.filter((x): x is string => typeof x === "string").slice(0, 10) : [],
+        latest_deployment_at: p.latest_deployment?.created_on ?? null,
+      }))
+    : (errors.push(`pages: ${cfApiErrorMessage(pagesRes.data, "access denied or unavailable")}`), []);
+
+  return {
+    account_id: row.account_id,
+    label: row.label,
+    workers,
+    d1_databases: d1Databases,
+    pages_projects: pagesProjects,
+    errors,
+  };
+}
+
+async function disconnectCloudflareAccount(env: Env, user: AuthUser): Promise<{ connected: false; deleted: boolean }> {
+  await ensureBloodboardTables(env.DB);
+  const ws = workspaceIdOf(user);
+  const actor = actorHandle(user);
+  const results = await env.DB.batch([
+    env.DB.prepare("DELETE FROM bb_cloudflare_connections WHERE workspace_id = ?").bind(ws),
+    auditStmt(env.DB, ws, actor, "integration.cloudflare.disconnect", ws, {}),
+  ]);
+  return {
+    connected: false,
+    deleted: Number(results[0]?.meta?.changes ?? 0) > 0,
+  };
+}
+
 // ---------- REST API Router (`/v1/*`) ----------
 
 export async function handleApiRequest(request: Request, env: Env, user: AuthUser): Promise<Response> {
@@ -2408,13 +4575,13 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
   try {
     // Summary
     if (method === "GET" && path === "/v1/summary") {
-      return jsonResponse(await computeSummary(env, url.searchParams.get("window_hours") ?? undefined));
+      return jsonResponse(await computeSummary(env, user, url.searchParams.get("window_hours") ?? undefined));
     }
 
     // Documents (backed by live `notes` table)
     if (path === "/v1/documents") {
       if (method === "GET") {
-        const docs = await listDocuments(env, {
+        const docs = await listDocuments(env, user, {
           q: url.searchParams.get("q") ?? undefined,
           category: url.searchParams.get("category") ?? undefined,
           tag: url.searchParams.get("tag") ?? undefined,
@@ -2446,7 +4613,7 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
     if (docMatch) {
       const idOrSlug = decodeURIComponent(docMatch[1]!);
       if (method === "GET") {
-        const doc = await readDocument(env, idOrSlug);
+        const doc = await readDocument(env, user, idOrSlug);
         if (!doc) throw new ApiError(404, "not_found", "Document not found");
         return jsonResponse({ document: doc });
       }
@@ -2462,20 +4629,252 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
       return jsonResponse({ error: "Method not allowed" }, 405);
     }
 
-    // Standards
-    if (method === "GET" && path === "/v1/standards") {
-      const standards = await listStandards(
-        env,
-        url.searchParams.get("q") ?? undefined,
-        url.searchParams.get("limit") ?? undefined,
-      );
-      return jsonResponse({ standards });
+    // Standards (Full CRUD on live `standards` table)
+    if (path === "/v1/standards") {
+      if (method === "GET") {
+        const standards = await listStandardsAll(env, user, {
+          query: url.searchParams.get("q") ?? undefined,
+          status: url.searchParams.get("status") ?? undefined,
+          limit: url.searchParams.get("limit") ?? undefined,
+        });
+        return jsonResponse({ standards });
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(request);
+        return jsonResponse({ standard: await createStandard(env, user, body) }, 201);
+      }
+      if (method === "PUT" || method === "PATCH") {
+        const body = await readJsonBody(request);
+        const id = optionalString(body.id, 120);
+        if (!id) throw new ApiError(400, "invalid_id", "id is required");
+        return jsonResponse({ standard: await updateStandard(env, user, id, body) });
+      }
+      if (method === "DELETE") {
+        let id = url.searchParams.get("id") ?? "";
+        if (!id.trim()) {
+          const body = await readJsonBody(request);
+          id = optionalString(body.id, 120) ?? "";
+        }
+        if (!id.trim()) throw new ApiError(400, "invalid_id", "id is required");
+        const deletedId = await deleteStandard(env, user, id);
+        return jsonResponse({ id: deletedId, deleted: true });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    const standardMatch = /^\/v1\/standards\/([^/]+)$/.exec(path);
+    if (standardMatch) {
+      const id = decodeURIComponent(standardMatch[1]!);
+      if (method === "PUT" || method === "PATCH") {
+        const body = await readJsonBody(request);
+        return jsonResponse({ standard: await updateStandard(env, user, id, body) });
+      }
+      if (method === "DELETE") {
+        const deletedId = await deleteStandard(env, user, id);
+        return jsonResponse({ id: deletedId, deleted: true });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    // Factory & Ship Matrix
+    if (method === "GET" && path === "/v1/factory") {
+      return jsonResponse(await computeFactory(env, user, url.searchParams.get("window_hours") ?? undefined));
+    }
+
+    // Quick Capture
+    if (method === "POST" && path === "/v1/capture") {
+      const body = await readJsonBody(request);
+      return jsonResponse(await quickCapture(env, user, body), 201);
+    }
+
+    // Fleet & Schedules
+    if (method === "GET" && path === "/v1/fleet") {
+      return jsonResponse(await getFleetSnapshot(env, user));
+    }
+
+    if (path === "/v1/schedules") {
+      if (method === "GET") {
+        return jsonResponse({ schedules: await listSchedules(env, user) });
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(request);
+        return jsonResponse({ schedule: await createSchedule(env, user, body) }, 201);
+      }
+      if (method === "DELETE") {
+        let id = url.searchParams.get("id") ?? "";
+        if (!id.trim()) {
+          const body = await readJsonBody(request);
+          id = optionalString(body.id, 120) ?? "";
+        }
+        if (!id.trim()) throw new ApiError(400, "invalid_id", "id is required");
+        const deletedId = await deleteSchedule(env, user, id);
+        return jsonResponse({ id: deletedId, deleted: true });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    const scheduleMatch = /^\/v1\/schedules\/([^/]+)$/.exec(path);
+    if (scheduleMatch) {
+      const id = decodeURIComponent(scheduleMatch[1]!);
+      if (method === "PATCH" || method === "PUT") {
+        const body = await readJsonBody(request);
+        return jsonResponse({ schedule: await updateSchedule(env, user, id, body) });
+      }
+      if (method === "DELETE") {
+        const deletedId = await deleteSchedule(env, user, id);
+        return jsonResponse({ id: deletedId, deleted: true });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    // BYO Cloudflare Account Integration
+    if (path === "/v1/integrations/cloudflare") {
+      if (method === "GET") {
+        return jsonResponse(await getCloudflareConnection(env, user));
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(request);
+        return jsonResponse(await connectCloudflareAccount(env, user, body));
+      }
+      if (method === "DELETE") {
+        return jsonResponse(await disconnectCloudflareAccount(env, user));
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    if (method === "GET" && path === "/v1/integrations/cloudflare/resources") {
+      return jsonResponse(await listCloudflareResources(env, user));
+    }
+
+    // Self-Serve Personal MCP API Keys
+    if (path === "/v1/api-keys") {
+      if (method === "GET") {
+        const includeRevoked =
+          url.searchParams.get("include_revoked") === "1" ||
+          url.searchParams.get("include_revoked") === "true";
+        return jsonResponse({ api_keys: await listApiKeys(env, user, includeRevoked) });
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(request);
+        return jsonResponse(await createApiKey(env, user, body), 201);
+      }
+      if (method === "DELETE") {
+        let id = url.searchParams.get("id") ?? "";
+        if (!id.trim()) {
+          const body = await readJsonBody(request);
+          id = optionalString(body.id, 120) ?? "";
+        }
+        if (!id.trim()) throw new ApiError(400, "invalid_id", "id is required");
+        const revokedId = await revokeApiKey(env, user, id);
+        return jsonResponse({ id: revokedId, revoked: true, deleted: true });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    const apiKeyMatch = /^\/v1\/api-keys\/([^/]+)$/.exec(path);
+    if (apiKeyMatch && method === "DELETE") {
+      const id = decodeURIComponent(apiKeyMatch[1]!);
+      const revokedId = await revokeApiKey(env, user, id);
+      return jsonResponse({ id: revokedId, revoked: true, deleted: true });
+    }
+
+    // Team Management
+    if (path === "/v1/team") {
+      if (method === "GET") {
+        const members = await listTeamMembers(env, user);
+        return jsonResponse({
+          members,
+          current_user: {
+            email: user.email,
+            name: user.name,
+            provider: user.provider,
+            workspace_id: workspaceIdOf(user),
+            is_owner_workspace: Boolean(user.isOwnerWorkspace),
+          },
+        });
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(request);
+        const saved = await upsertTeamMember(env, user, body);
+        return jsonResponse({ member: saved.member }, saved.created ? 201 : 200);
+      }
+      if (method === "DELETE") {
+        let key = url.searchParams.get("id") ?? url.searchParams.get("email") ?? "";
+        if (!key.trim()) {
+          const body = await readJsonBody(request);
+          key = optionalString(body.id, 120) ?? optionalString(body.email, 254) ?? "";
+        }
+        if (!key.trim()) throw new ApiError(400, "invalid_id", "id or email is required");
+        const deletedId = await deleteTeamMember(env, user, key);
+        return jsonResponse({ id: deletedId, deleted: true });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    const teamMatch = /^\/v1\/team\/([^/]+)$/.exec(path);
+    if (teamMatch) {
+      const key = decodeURIComponent(teamMatch[1]!);
+      if (method === "PATCH" || method === "PUT") {
+        const body = await readJsonBody(request);
+        return jsonResponse({ member: await updateTeamMemberById(env, user, key, body) });
+      }
+      if (method === "DELETE") {
+        const deletedId = await deleteTeamMember(env, user, key);
+        return jsonResponse({ id: deletedId, deleted: true });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    // Delivery Cards CRUD & Review Inbox
+    if (path === "/v1/cards") {
+      if (method === "GET") {
+        return jsonResponse(
+          await listCards(env, user, {
+            status: url.searchParams.get("status") ?? undefined,
+            projectId: url.searchParams.get("project_id") ?? undefined,
+            priority: url.searchParams.get("priority") ?? undefined,
+            assignee: url.searchParams.get("assignee") ?? undefined,
+            q: url.searchParams.get("q") ?? undefined,
+            limit: url.searchParams.get("limit") ?? undefined,
+          }),
+        );
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(request);
+        return jsonResponse({ card: await createCard(env, user, body) }, 201);
+      }
+      if (method === "PATCH" || method === "PUT") {
+        const body = await readJsonBody(request);
+        const cardId = optionalString(body.id, 120) ?? optionalString(body.card_id, 120);
+        if (!cardId) throw new ApiError(400, "invalid_card_id", "id is required");
+        return jsonResponse({ card: await updateCard(env, user, cardId, body) });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    const cardReviewMatch = /^\/v1\/cards\/([^/]+)\/review$/.exec(path);
+    if (cardReviewMatch && method === "POST") {
+      const body = await readJsonBody(request);
+      const id = decodeURIComponent(cardReviewMatch[1]!);
+      return jsonResponse(await reviewCard(env, user, id, body));
+    }
+
+    // Tasks Compliance Presets
+    if (path === "/v1/tasks/presets") {
+      if (method === "GET") {
+        return jsonResponse({ presets: listCompliancePresetsCatalog() });
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(request);
+        return jsonResponse(await applyCompliancePresets(env, user, body), 201);
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
     }
 
     // Projects
     if (path === "/v1/projects") {
       if (method === "GET") {
-        return jsonResponse({ projects: await listProjects(env) });
+        return jsonResponse({ projects: await listProjects(env, user) });
       }
       if (method === "POST") {
         const body = await readJsonBody(request);
@@ -2487,7 +4886,7 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
     // Company Tasks & Lease Claim
     if (path === "/v1/tasks") {
       if (method === "GET") {
-        const data = await listCompanyTasks(env, {
+        const data = await listCompanyTasks(env, user, {
           companyId: url.searchParams.get("company_id") ?? undefined,
           owner: url.searchParams.get("owner") ?? undefined,
           stage: url.searchParams.get("stage") ?? undefined,
@@ -2525,6 +4924,28 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
       return jsonResponse({ card: await claimCardLease(env, user, id, body.version, body.ttl_seconds ?? body.ttl_sec) });
     }
 
+    const cardMatch = /^\/v1\/cards\/([^/]+)$/.exec(path);
+    if (cardMatch) {
+      const id = decodeURIComponent(cardMatch[1]!);
+      if (method === "GET") {
+        const ws = workspaceIdOf(user);
+        const row = await env.DB.prepare("SELECT * FROM cards WHERE id = ? AND workspace_id = ?")
+          .bind(id, ws)
+          .first<CardRow>();
+        if (!row) throw new ApiError(404, "not_found", "Card not found");
+        return jsonResponse({ card: presentCard(row) });
+      }
+      if (method === "PATCH" || method === "PUT") {
+        const body = await readJsonBody(request);
+        return jsonResponse({ card: await updateCard(env, user, id, body) });
+      }
+      if (method === "DELETE") {
+        const deletedId = await deleteCard(env, user, id);
+        return jsonResponse({ id: deletedId, deleted: true });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
     const taskMatch = /^\/v1\/tasks\/([^/]+)$/.exec(path);
     if (taskMatch && (method === "PATCH" || method === "PUT")) {
       const body = await readJsonBody(request);
@@ -2535,7 +4956,7 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
     // Runs
     if (path === "/v1/runs") {
       if (method === "GET") {
-        const runs = await listRuns(env, {
+        const runs = await listRuns(env, user, {
           cardId: url.searchParams.get("card_id") ?? undefined,
           status: url.searchParams.get("status") ?? undefined,
           limit: url.searchParams.get("limit") ?? undefined,
@@ -2565,7 +4986,7 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
     // Approvals
     if (path === "/v1/approvals") {
       if (method === "GET") {
-        const approvals = await listApprovals(env, {
+        const approvals = await listApprovals(env, user, {
           status: url.searchParams.get("status") ?? undefined,
           limit: url.searchParams.get("limit") ?? undefined,
         });
@@ -2588,7 +5009,7 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
     // Ops Events
     if (path === "/v1/ops/events") {
       if (method === "GET") {
-        const events = await listOpsEvents(env, {
+        const events = await listOpsEvents(env, user, {
           afterSeq: url.searchParams.get("after_seq") ?? undefined,
           limit: url.searchParams.get("limit") ?? undefined,
           type: url.searchParams.get("type") ?? url.searchParams.get("kind") ?? undefined,
@@ -2925,7 +5346,7 @@ async function invokeMcpTool(
 ): Promise<unknown> {
   switch (name) {
     case "list_documents": {
-      const documents = await listDocuments(env, {
+      const documents = await listDocuments(env, user, {
         category: optionalString(args.category, 80) ?? undefined,
         tag: optionalString(args.tag, 64) ?? undefined,
         projectId: optionalString(args.project_id, 120) ?? undefined,
@@ -2936,7 +5357,7 @@ async function invokeMcpTool(
     case "read_document": {
       const key = optionalString(args.id, 120) ?? optionalString(args.slug, 120);
       if (!key) throw new ApiError(400, "invalid_id", "id or slug is required");
-      const document = await readDocument(env, key);
+      const document = await readDocument(env, user, key);
       if (!document) throw new ApiError(404, "not_found", "Document not found");
       return { document };
     }
@@ -2953,7 +5374,7 @@ async function invokeMcpTool(
     case "search_documents": {
       const query = optionalString(args.query, 200);
       if (!query) throw new ApiError(400, "invalid_query", "query is required");
-      const documents = await listDocuments(env, {
+      const documents = await listDocuments(env, user, {
         q: query,
         limit: args.limit !== undefined ? Number(args.limit) : undefined,
       });
@@ -2962,16 +5383,17 @@ async function invokeMcpTool(
     case "read_standards": {
       const standards = await listStandards(
         env,
+        user,
         optionalString(args.query, 200) ?? undefined,
         args.limit,
       );
       return { standards };
     }
     case "list_projects": {
-      return { projects: await listProjects(env) };
+      return { projects: await listProjects(env, user) };
     }
     case "list_company_tasks": {
-      return listCompanyTasks(env, {
+      return listCompanyTasks(env, user, {
         companyId: optionalString(args.company_id, 120) ?? undefined,
         owner: optionalString(args.owner, 40) ?? undefined,
         stage: optionalString(args.stage, 32) ?? undefined,
@@ -3000,7 +5422,7 @@ async function invokeMcpTool(
       return { run };
     }
     case "list_runs": {
-      const runs = await listRuns(env, {
+      const runs = await listRuns(env, user, {
         cardId: optionalString(args.card_id, 120) ?? undefined,
         status: optionalString(args.status, 32) ?? undefined,
         limit: args.limit,
@@ -3008,7 +5430,7 @@ async function invokeMcpTool(
       return { runs };
     }
     case "list_ops_events": {
-      const events = await listOpsEvents(env, {
+      const events = await listOpsEvents(env, user, {
         afterSeq: args.after_seq,
         limit: args.limit,
         unresolved: args.unresolved === true,
@@ -3042,10 +5464,10 @@ async function invokeMcpTool(
       return { run: await stopRun(env, user, runId) };
     }
     case "whats_running": {
-      return whatsRunning(env);
+      return whatsRunning(env, user);
     }
     case "get_factory_summary": {
-      return { summary: await computeSummary(env, args.window_hours) };
+      return { summary: await computeSummary(env, user, args.window_hours) };
     }
     default:
       throw new ApiError(400, "unknown_tool", `Unknown tool: ${name || "(missing)"}`);
@@ -3104,7 +5526,7 @@ async function dispatchRpc(req: RpcRequest, env: Env, user: AuthUser): Promise<R
     if (uri !== "snxw://standards") {
       return rpcErr(id, -32602, `Unknown resource: ${uri || "(missing)"}`, { status: 404 });
     }
-    const standards = await listStandards(env);
+    const standards = await listStandards(env, user);
     return rpcOk(id, {
       contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ standards }) }],
     });

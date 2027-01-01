@@ -28,7 +28,7 @@ function unauthorizedJson(realm: string): Response {
   return new Response(
     JSON.stringify({
       error: 'unauthorized',
-      message: 'Authentication required. Sign in via GitHub/Google OAuth or pass Authorization: Bearer <BLOODBOARD_API_KEY>.',
+      message: 'Authentication required. Sign in via GitHub/Google/Vercel OAuth or pass Authorization: Bearer <API_KEY>.',
     }),
     {
       status: 401,

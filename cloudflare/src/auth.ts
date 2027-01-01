@@ -1,8 +1,12 @@
 // Pure Cloudflare Workers authentication module (WebCrypto API only, zero npm deps).
-// Supports GitHub OAuth, Google OAuth 2.0, and constant-time Bearer API key auth.
+// Supports GitHub, Google, and Vercel OAuth 2.0, plus Bearer API key auth (env secret + D1 bb_api_keys).
 // Strictly fail-closed with zero demo mode or fallback secrets.
 
-export type AuthProvider = 'github' | 'google' | 'api_key';
+import type { D1Database } from '@cloudflare/workers-types';
+
+export type AuthProvider = 'github' | 'google' | 'vercel' | 'api_key';
+
+type OAuthProvider = 'github' | 'google' | 'vercel';
 
 export interface AuthUser {
   id: string;
@@ -10,14 +14,21 @@ export interface AuthUser {
   name: string;
   avatarUrl?: string;
   provider: AuthProvider;
+  workspaceId: string;
+  isOwnerWorkspace: boolean;
 }
 
 export interface AuthEnv {
+  DB?: D1Database;
+  WORKSPACE_ID?: string;
+  PUBLIC_SIGNUP_ENABLED?: string;
   SESSION_SECRET?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  VERCEL_CLIENT_ID?: string;
+  VERCEL_CLIENT_SECRET?: string;
   ALLOWED_EMAILS?: string;
   ALLOWED_GITHUB_LOGINS?: string;
   BLOODBOARD_API_KEY?: string;
@@ -26,6 +37,7 @@ export interface AuthEnv {
 export interface AuthProvidersStatus {
   github: boolean;
   google: boolean;
+  vercel: boolean;
 }
 
 interface SessionPayload {
@@ -35,7 +47,9 @@ interface SessionPayload {
   name: string;
   avatarUrl?: string;
   login?: string;
-  provider: 'github' | 'google';
+  provider: OAuthProvider;
+  workspaceId: string;
+  isOwnerWorkspace: boolean;
   iat: number;
   exp: number;
 }
@@ -43,8 +57,47 @@ interface SessionPayload {
 interface OAuthStatePayload {
   v: 1;
   nonce: string;
-  provider: 'github' | 'google';
+  provider: OAuthProvider;
+  codeVerifier?: string;
   exp: number;
+}
+
+interface VercelTokenResponse {
+  access_token?: unknown;
+  error?: unknown;
+  error_description?: unknown;
+}
+
+interface VercelUserInner {
+  id?: unknown;
+  uid?: unknown;
+  email?: unknown;
+  email_verified?: unknown;
+  name?: unknown;
+  username?: unknown;
+  avatar?: unknown;
+}
+
+interface VercelUserResponse {
+  user?: unknown;
+  id?: unknown;
+  uid?: unknown;
+  email?: unknown;
+  email_verified?: unknown;
+  name?: unknown;
+  username?: unknown;
+  avatar?: unknown;
+}
+
+interface ApiKeyRow {
+  id: string;
+  workspace_id: string | null;
+  label: string | null;
+  owner_email: string | null;
+  owner_name: string | null;
+  created_by: string | null;
+  revoked_at: string | null;
+  expires_at: string | null;
 }
 
 interface GitHubTokenResponse {
@@ -128,6 +181,20 @@ function isGithubLoginAllowed(login: string, env: AuthEnv): boolean {
   return parseAllowlist(env.ALLOWED_GITHUB_LOGINS).has(normalized);
 }
 
+function getOwnerWorkspaceId(env: AuthEnv): string {
+  return asNonEmptyString(env.WORKSPACE_ID) ?? 'workspace';
+}
+
+function isPublicSignupEnabled(env: AuthEnv): boolean {
+  return asNonEmptyString(env.PUBLIC_SIGNUP_ENABLED)?.toLowerCase() === 'true';
+}
+
+async function deriveTenantWorkspaceId(seed: string): Promise<string> {
+  const normalized = seed.trim().toLowerCase();
+  const digest = await sha256Hex(normalized);
+  return `ws_${digest.slice(0, 16)}`;
+}
+
 export function getProvidersStatus(env: AuthEnv): AuthProvidersStatus {
   const hasSessionSecret = getSessionSecret(env) !== null;
   return {
@@ -139,6 +206,10 @@ export function getProvidersStatus(env: AuthEnv): AuthProvidersStatus {
       hasSessionSecret &&
       asNonEmptyString(env.GOOGLE_CLIENT_ID) !== null &&
       asNonEmptyString(env.GOOGLE_CLIENT_SECRET) !== null,
+    vercel:
+      hasSessionSecret &&
+      asNonEmptyString(env.VERCEL_CLIENT_ID) !== null &&
+      asNonEmptyString(env.VERCEL_CLIENT_SECRET) !== null,
   };
 }
 
@@ -229,6 +300,21 @@ async function verifyToken(token: string, secret: string, prefix: string): Promi
   } catch {
     return null;
   }
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', toArrayBuffer(textEncoder.encode(input)));
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+async function computePkceChallenge(verifier: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', toArrayBuffer(textEncoder.encode(verifier)));
+  return bytesToBase64Url(new Uint8Array(digest));
 }
 
 async function timingSafeStringEqual(a: string, b: string): Promise<boolean> {
@@ -418,15 +504,21 @@ function redirectResponse(location: string, setCookies: string[]): Response {
   return new Response(null, { status: 302, headers });
 }
 
+function isOAuthProvider(value: unknown): value is OAuthProvider {
+  return value === 'github' || value === 'google' || value === 'vercel';
+}
+
 function isValidSessionPayload(value: unknown): value is SessionPayload {
   if (!isRecord(value)) return false;
   if (value.v !== 1) return false;
-  if (value.provider !== 'github' && value.provider !== 'google') return false;
+  if (!isOAuthProvider(value.provider)) return false;
   if (typeof value.id !== 'string' || value.id.length === 0) return false;
   if (typeof value.email !== 'string') return false;
   if (typeof value.name !== 'string' || value.name.length === 0) return false;
   if (value.avatarUrl !== undefined && typeof value.avatarUrl !== 'string') return false;
   if (value.login !== undefined && typeof value.login !== 'string') return false;
+  if (typeof value.workspaceId !== 'string' || value.workspaceId.trim().length === 0) return false;
+  if (typeof value.isOwnerWorkspace !== 'boolean') return false;
   if (typeof value.iat !== 'number' || !Number.isFinite(value.iat)) return false;
   if (typeof value.exp !== 'number' || !Number.isFinite(value.exp)) return false;
   return true;
@@ -435,23 +527,37 @@ function isValidSessionPayload(value: unknown): value is SessionPayload {
 function isValidStatePayload(value: unknown): value is OAuthStatePayload {
   if (!isRecord(value)) return false;
   if (value.v !== 1) return false;
-  if (value.provider !== 'github' && value.provider !== 'google') return false;
+  if (!isOAuthProvider(value.provider)) return false;
   if (typeof value.nonce !== 'string' || value.nonce.length < 16) return false;
+  if (value.codeVerifier !== undefined && typeof value.codeVerifier !== 'string') return false;
   if (typeof value.exp !== 'number' || !Number.isFinite(value.exp)) return false;
   return true;
 }
 
 function isSessionStillAuthorized(payload: SessionPayload, env: AuthEnv): boolean {
-  if (payload.provider === 'google') {
-    return isEmailAllowed(payload.email, env);
+  const workspaceId = asNonEmptyString(payload.workspaceId);
+  if (!workspaceId) return false;
+
+  const ownerWorkspaceId = getOwnerWorkspaceId(env);
+  if (payload.isOwnerWorkspace) {
+    if (workspaceId !== ownerWorkspaceId) return false;
+    if (payload.provider === 'google' || payload.provider === 'vercel') {
+      return isEmailAllowed(payload.email, env);
+    }
+    if (payload.email.length > 0 && isEmailAllowed(payload.email, env)) {
+      return true;
+    }
+    if (payload.login && isGithubLoginAllowed(payload.login, env)) {
+      return true;
+    }
+    return false;
   }
-  if (payload.email.length > 0 && isEmailAllowed(payload.email, env)) {
-    return true;
-  }
-  if (payload.login && isGithubLoginAllowed(payload.login, env)) {
-    return true;
-  }
-  return false;
+
+  // Non-owner tenant workspace: strictly isolated and requires public signup to remain enabled.
+  if (!isPublicSignupEnabled(env)) return false;
+  if (!workspaceId.startsWith('ws_') || workspaceId.length < 7) return false;
+  if (workspaceId === ownerWorkspaceId) return false;
+  return true;
 }
 
 async function createSessionCookie(
@@ -461,7 +567,9 @@ async function createSessionCookie(
     name: string;
     avatarUrl?: string;
     login?: string;
-    provider: 'github' | 'google';
+    provider: OAuthProvider;
+    workspaceId: string;
+    isOwnerWorkspace: boolean;
   },
   secret: string,
 ): Promise<string> {
@@ -472,6 +580,8 @@ async function createSessionCookie(
     email: user.email,
     name: user.name,
     provider: user.provider,
+    workspaceId: user.workspaceId,
+    isOwnerWorkspace: user.isOwnerWorkspace,
     iat,
     exp: iat + SESSION_TTL_SECONDS,
   };
@@ -484,19 +594,20 @@ async function createSessionCookie(
 async function verifyOAuthState(
   request: Request,
   url: URL,
-  provider: 'github' | 'google',
+  provider: OAuthProvider,
   secret: string,
-): Promise<boolean> {
+): Promise<OAuthStatePayload | null> {
   const stateParam = asNonEmptyString(url.searchParams.get('state'));
   const stateCookie = getCookie(request, STATE_COOKIE_NAME);
-  if (!stateParam || !stateCookie) return false;
+  if (!stateParam || !stateCookie) return null;
 
   const decoded = await verifyToken(stateCookie, secret, STATE_SIGNING_PREFIX);
-  if (!isValidStatePayload(decoded)) return false;
-  if (decoded.provider !== provider) return false;
-  if (decoded.exp <= nowSeconds()) return false;
+  if (!isValidStatePayload(decoded)) return null;
+  if (decoded.provider !== provider) return null;
+  if (decoded.exp <= nowSeconds()) return null;
 
-  return timingSafeStringEqual(stateParam, decoded.nonce);
+  const valid = await timingSafeStringEqual(stateParam, decoded.nonce);
+  return valid ? decoded : null;
 }
 
 async function handleGithubStart(request: Request, env: AuthEnv): Promise<Response> {
@@ -540,8 +651,7 @@ async function handleGithubCallback(request: Request, env: AuthEnv): Promise<Res
     return authErrorResponse(request, 'access_denied', 400, true);
   }
 
-  const stateValid = await verifyOAuthState(request, url, 'github', secret);
-  if (!stateValid) {
+  if (!(await verifyOAuthState(request, url, 'github', secret))) {
     return authErrorResponse(request, 'invalid_state', 400, true);
   }
 
@@ -633,12 +743,19 @@ async function handleGithubCallback(request: Request, env: AuthEnv): Promise<Res
   const loginAllowed = isGithubLoginAllowed(login, env);
   const emailAllowed =
     primaryVerifiedEmail !== null && isEmailAllowed(primaryVerifiedEmail, env);
+  const isOwnerWorkspace = loginAllowed || emailAllowed;
 
-  // Fail closed: require either an allowlisted GitHub login or an allowlisted verified primary email.
-  if (!loginAllowed && !emailAllowed) {
+  if (!isOwnerWorkspace && !isPublicSignupEnabled(env)) {
     if (primaryVerifiedEmail === null && parseAllowlist(env.ALLOWED_EMAILS).size > 0) {
       return authErrorResponse(request, 'email_not_verified', 403, true);
     }
+    return authErrorResponse(request, 'unauthorized', 403, true);
+  }
+
+  const workspaceId = isOwnerWorkspace
+    ? getOwnerWorkspaceId(env)
+    : await deriveTenantWorkspaceId(primaryVerifiedEmail ?? id);
+  if (!workspaceId) {
     return authErrorResponse(request, 'unauthorized', 403, true);
   }
 
@@ -654,6 +771,8 @@ async function handleGithubCallback(request: Request, env: AuthEnv): Promise<Res
       avatarUrl,
       login: login.toLowerCase(),
       provider: 'github',
+      workspaceId,
+      isOwnerWorkspace,
     },
     secret,
   );
@@ -704,8 +823,7 @@ async function handleGoogleCallback(request: Request, env: AuthEnv): Promise<Res
     return authErrorResponse(request, 'access_denied', 400, true);
   }
 
-  const stateValid = await verifyOAuthState(request, url, 'google', secret);
-  if (!stateValid) {
+  if (!(await verifyOAuthState(request, url, 'google', secret))) {
     return authErrorResponse(request, 'invalid_state', 400, true);
   }
 
@@ -771,8 +889,15 @@ async function handleGoogleCallback(request: Request, env: AuthEnv): Promise<Res
     return authErrorResponse(request, 'email_not_verified', 403, true);
   }
 
-  // Fail closed: require verified email to be in ALLOWED_EMAILS.
-  if (!isEmailAllowed(email, env)) {
+  const isOwnerWorkspace = isEmailAllowed(email, env);
+  if (!isOwnerWorkspace && !isPublicSignupEnabled(env)) {
+    return authErrorResponse(request, 'unauthorized', 403, true);
+  }
+
+  const workspaceId = isOwnerWorkspace
+    ? getOwnerWorkspaceId(env)
+    : await deriveTenantWorkspaceId(email);
+  if (!workspaceId) {
     return authErrorResponse(request, 'unauthorized', 403, true);
   }
 
@@ -786,11 +911,233 @@ async function handleGoogleCallback(request: Request, env: AuthEnv): Promise<Res
       name: displayName,
       avatarUrl,
       provider: 'google',
+      workspaceId,
+      isOwnerWorkspace,
     },
     secret,
   );
 
   return redirectResponse('/', [sessionCookie, clearStateCookie()]);
+}
+
+function normalizeVercelAvatar(value: unknown): string | undefined {
+  const raw = asNonEmptyString(value);
+  if (!raw) return undefined;
+  if (raw.startsWith('https://') || raw.startsWith('http://')) {
+    return raw;
+  }
+  return `https://vercel.com/api/www/avatar/${encodeURIComponent(raw)}`;
+}
+
+async function handleVercelStart(request: Request, env: AuthEnv): Promise<Response> {
+  const secret = getSessionSecret(env);
+  const clientId = asNonEmptyString(env.VERCEL_CLIENT_ID);
+  const clientSecret = asNonEmptyString(env.VERCEL_CLIENT_SECRET);
+  if (!secret || !clientId || !clientSecret) {
+    return authErrorResponse(request, 'oauth_not_configured', 503);
+  }
+
+  const nonce = randomBase64Url(32);
+  const codeVerifier = randomBase64Url(32);
+  const codeChallenge = await computePkceChallenge(codeVerifier);
+  const statePayload: OAuthStatePayload = {
+    v: 1,
+    nonce,
+    provider: 'vercel',
+    codeVerifier,
+    exp: nowSeconds() + STATE_TTL_SECONDS,
+  };
+  const signedStateCookie = await signToken(statePayload, secret, STATE_SIGNING_PREFIX);
+
+  const origin = new URL(request.url).origin;
+  const redirectUri = `${origin}/auth/vercel/callback`;
+  const authorizeUrl = new URL('https://vercel.com/oauth/authorize');
+  authorizeUrl.searchParams.set('client_id', clientId);
+  authorizeUrl.searchParams.set('redirect_uri', redirectUri);
+  authorizeUrl.searchParams.set('response_type', 'code');
+  authorizeUrl.searchParams.set('scope', 'openid email profile');
+  authorizeUrl.searchParams.set('state', nonce);
+  authorizeUrl.searchParams.set('code_challenge', codeChallenge);
+  authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+
+  return redirectResponse(authorizeUrl.toString(), [buildStateCookie(signedStateCookie)]);
+}
+
+async function handleVercelCallback(request: Request, env: AuthEnv): Promise<Response> {
+  const secret = getSessionSecret(env);
+  const clientId = asNonEmptyString(env.VERCEL_CLIENT_ID);
+  const clientSecret = asNonEmptyString(env.VERCEL_CLIENT_SECRET);
+  if (!secret || !clientId || !clientSecret) {
+    return authErrorResponse(request, 'oauth_not_configured', 503, true);
+  }
+
+  const url = new URL(request.url);
+  if (url.searchParams.has('error')) {
+    return authErrorResponse(request, 'access_denied', 400, true);
+  }
+
+  const statePayload = await verifyOAuthState(request, url, 'vercel', secret);
+  if (!statePayload) {
+    return authErrorResponse(request, 'invalid_state', 400, true);
+  }
+
+  const code = asNonEmptyString(url.searchParams.get('code'));
+  if (!code) {
+    return authErrorResponse(request, 'missing_code', 400, true);
+  }
+
+  const redirectUri = `${url.origin}/auth/vercel/callback`;
+  let accessToken: string | null = null;
+  try {
+    const form = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      client_secret: clientSecret,
+      code,
+      redirect_uri: redirectUri,
+    });
+    if (statePayload.codeVerifier) {
+      form.set('code_verifier', statePayload.codeVerifier);
+    }
+    const tokenRes = await fetch('https://api.vercel.com/v2/oauth/access_token', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'User-Agent': USER_AGENT,
+      },
+      body: form.toString(),
+    });
+    if (!tokenRes.ok) {
+      return authErrorResponse(request, 'token_exchange_failed', 502, true);
+    }
+    const tokenJson = (await tokenRes.json()) as VercelTokenResponse;
+    accessToken = asNonEmptyString(tokenJson.access_token);
+  } catch {
+    return authErrorResponse(request, 'token_exchange_failed', 502, true);
+  }
+
+  if (!accessToken) {
+    return authErrorResponse(request, 'token_exchange_failed', 502, true);
+  }
+
+  let profile: VercelUserInner;
+  try {
+    const infoRes = await fetch('https://api.vercel.com/v2/user', {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+        'User-Agent': USER_AGENT,
+      },
+    });
+    if (!infoRes.ok) {
+      return authErrorResponse(request, 'profile_fetch_failed', 502, true);
+    }
+    const body = (await infoRes.json()) as VercelUserResponse;
+    profile = isRecord(body.user) ? (body.user as VercelUserInner) : body;
+  } catch {
+    return authErrorResponse(request, 'profile_fetch_failed', 502, true);
+  }
+
+  const rawId = asNonEmptyString(profile.id) ?? asNonEmptyString(profile.uid);
+  const email = asNonEmptyString(profile.email)?.toLowerCase() ?? null;
+  if (!rawId || !email) {
+    return authErrorResponse(request, 'profile_fetch_failed', 502, true);
+  }
+
+  if (profile.email_verified !== true) {
+    return authErrorResponse(request, 'email_not_verified', 403, true);
+  }
+
+  const isOwnerWorkspace = isEmailAllowed(email, env);
+  if (!isOwnerWorkspace && !isPublicSignupEnabled(env)) {
+    return authErrorResponse(request, 'unauthorized', 403, true);
+  }
+
+  const workspaceId = isOwnerWorkspace
+    ? getOwnerWorkspaceId(env)
+    : await deriveTenantWorkspaceId(email);
+  if (!workspaceId) {
+    return authErrorResponse(request, 'unauthorized', 403, true);
+  }
+
+  const displayName =
+    asNonEmptyString(profile.name) ?? asNonEmptyString(profile.username) ?? email;
+  const avatarUrl = normalizeVercelAvatar(profile.avatar);
+
+  const sessionCookie = await createSessionCookie(
+    {
+      id: `vercel:${rawId}`,
+      email,
+      name: displayName,
+      avatarUrl,
+      provider: 'vercel',
+      workspaceId,
+      isOwnerWorkspace,
+    },
+    secret,
+  );
+
+  return redirectResponse('/', [sessionCookie, clearStateCookie()]);
+}
+
+async function lookupPersonalApiKey(
+  token: string,
+  db: D1Database,
+  env: AuthEnv,
+): Promise<AuthUser | null> {
+  try {
+    const keyHash = await sha256Hex(token);
+    const row = await db
+      .prepare(
+        'SELECT id, workspace_id, label, owner_email, owner_name, created_by, revoked_at, expires_at FROM bb_api_keys WHERE key_hash = ? LIMIT 1',
+      )
+      .bind(keyHash)
+      .first<ApiKeyRow>();
+
+    if (!row) return null;
+    if (row.revoked_at !== null && row.revoked_at !== undefined && String(row.revoked_at).length > 0) {
+      return null;
+    }
+    if (row.expires_at) {
+      const expiresMs = Date.parse(row.expires_at);
+      if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+        return null;
+      }
+    }
+
+    // Strictly resolve tenant workspace from bb_api_keys row — NEVER default to 'workspace'.
+    const workspaceId = asNonEmptyString(row.workspace_id);
+    if (!workspaceId) {
+      return null;
+    }
+
+    const ownerWorkspaceId = getOwnerWorkspaceId(env);
+    const isOwnerWorkspace = workspaceId === ownerWorkspaceId;
+    const email =
+      asNonEmptyString(row.owner_email) ??
+      asNonEmptyString(row.created_by) ??
+      'api-key@bloodboard.local';
+    const name =
+      asNonEmptyString(row.label) ??
+      asNonEmptyString(row.owner_name) ??
+      'Personal API Key';
+    return {
+      id: `api_key:${row.id}`,
+      email,
+      name,
+      provider: 'api_key',
+      workspaceId,
+      isOwnerWorkspace,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // Gracefully handle missing bb_api_keys table before first creation; never fail open.
+    if (!msg.toLowerCase().includes('no such table')) {
+      console.error('bb_api_keys lookup error:', msg);
+    }
+    return null;
+  }
 }
 
 async function handleMe(request: Request, env: AuthEnv): Promise<Response> {
@@ -815,23 +1162,32 @@ export async function authenticateRequest(
   request: Request,
   env: AuthEnv,
 ): Promise<AuthUser | null> {
-  // 1. Bearer API key auth for headless MCP/agent clients (strictly constant-time).
+  // 1. Bearer API key auth for headless MCP/agent clients:
+  //    checks env BLOODBOARD_API_KEY (constant-time) OR SHA-256 hashed personal keys in D1 bb_api_keys.
   const bearer = extractBearerToken(request);
   if (bearer.present) {
+    if (!bearer.token) {
+      return null;
+    }
     const expectedKey = asNonEmptyString(env.BLOODBOARD_API_KEY);
-    if (!expectedKey || !bearer.token) {
-      return null;
+    if (expectedKey) {
+      const matches = await timingSafeStringEqual(bearer.token, expectedKey);
+      if (matches) {
+        const ownerWorkspaceId = getOwnerWorkspaceId(env);
+        return {
+          id: 'api_key',
+          email: 'api-key@bloodboard.local',
+          name: 'API Key Client',
+          provider: 'api_key',
+          workspaceId: ownerWorkspaceId,
+          isOwnerWorkspace: true,
+        };
+      }
     }
-    const matches = await timingSafeStringEqual(bearer.token, expectedKey);
-    if (!matches) {
-      return null;
+    if (env.DB) {
+      return lookupPersonalApiKey(bearer.token, env.DB, env);
     }
-    return {
-      id: 'api_key',
-      email: 'api-key@bloodboard.local',
-      name: 'API Key Client',
-      provider: 'api_key',
-    };
+    return null;
   }
 
   // 2. Signed HttpOnly session cookie (HMAC-SHA256, 7-day expiry).
@@ -858,11 +1214,18 @@ export async function authenticateRequest(
     return null;
   }
 
+  const workspaceId = asNonEmptyString(decoded.workspaceId);
+  if (!workspaceId) {
+    return null;
+  }
+
   const user: AuthUser = {
     id: decoded.id,
     email: decoded.email,
     name: decoded.name,
     provider: decoded.provider,
+    workspaceId,
+    isOwnerWorkspace: decoded.isOwnerWorkspace,
   };
   if (decoded.avatarUrl) {
     user.avatarUrl = decoded.avatarUrl;
@@ -899,6 +1262,18 @@ export async function handleAuthRequest(request: Request, env: AuthEnv): Promise
         return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
       }
       return handleGoogleCallback(request, env);
+
+    case '/auth/vercel':
+      if (method !== 'GET') {
+        return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+      }
+      return handleVercelStart(request, env);
+
+    case '/auth/vercel/callback':
+      if (method !== 'GET') {
+        return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+      }
+      return handleVercelCallback(request, env);
 
     case '/auth/me':
       if (method !== 'GET') {

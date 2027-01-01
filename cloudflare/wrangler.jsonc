@@ -11,7 +11,8 @@
   // Do NOT overwrite api.snxwboard.app or mcp.snxwboard.app (owned by snxwboard-edge).
   "vars": {
     "ALLOWED_EMAILS": "snxwfairies.ai@gmail.com,chirayu@snxwfairies.com,prashant@snxwfairies.com",
-    "ALLOWED_GITHUB_LOGINS": "Snxwfairies-personal,chirayu-khandelwal"
+    "ALLOWED_GITHUB_LOGINS": "Snxwfairies-personal,chirayu-khandelwal",
+    "PUBLIC_SIGNUP_ENABLED": "true"
   },
   "d1_databases": [
     {

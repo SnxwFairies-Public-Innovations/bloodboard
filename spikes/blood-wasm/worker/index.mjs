@@ -5,6 +5,11 @@ import wasmModule from './blood_causal.wasm';
 // Instantiated once per isolate. No imports are supplied: the module needs none.
 const blood = makeBlood(new WebAssembly.Instance(wasmModule, {}).exports);
 
+// Boundary checks only: types and ranges the wasm ABI cannot represent (a u32 argument silently
+// wraps, a fraction truncates). Business rules (transitions, stale head, parents) stay in Blood.
+const isU32 = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 4294967295;
+const isSeq = (v) => Number.isSafeInteger(v) && v >= 0;
+
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body, (_, v) => (typeof v === 'bigint' ? v.toString() : v)), {
     status,
@@ -38,7 +43,20 @@ export class CausalLog {
     const url = new URL(req.url);
 
     if (req.method === 'POST' && url.pathname === '/append') {
-      const body = await req.json();
+      let body;
+      try {
+        body = await req.json();
+      } catch {
+        return json({ ok: false, error: 'BAD_INPUT' }, 400);
+      }
+      if (
+        typeof body?.actor !== 'string' || body.actor.length < 1 || body.actor.length > 128 ||
+        !isU32(body.to_state) ||
+        (body.parent_seq !== undefined && !isSeq(body.parent_seq)) ||
+        (body.expected_head !== undefined && !isSeq(body.expected_head))
+      ) {
+        return json({ ok: false, error: 'BAD_INPUT' }, 400);
+      }
       // No await between the read of the head and the write below: the DO input gate cannot
       // interleave another append in the middle of this block.
       const cur = this.head();

@@ -146,6 +146,31 @@ describe('Durable Object (SQLite) under Miniflare/workerd', () => {
     assert.equal((await get(id, 'log')).events.length, 0);
   });
 
+  test('boundary inputs the ABI cannot represent are refused before Blood sees them', async () => {
+    const id = 'boundary';
+    const cases = [
+      { actor: 'a', to_state: 4294967297 }, // would wrap to 1 as u32
+      { actor: 'a', to_state: 1.9 }, // would truncate to 1
+      { actor: 'a', to_state: '1' },
+      { actor: 'a', to_state: -1 },
+      { actor: 'a', to_state: 1, parent_seq: 1.5 },
+      { actor: 'a', to_state: 1, expected_head: 2 ** 60 }, // not a safe integer
+      { actor: '', to_state: 1 },
+      { to_state: 1 },
+    ];
+    for (const body of cases) {
+      const r = await post(id, body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.equal((await r.json()).error, 'BAD_INPUT');
+    }
+    assert.equal((await get(id, 'log')).events.length, 0);
+    // Well-formed but out-of-range state reaches Blood and is refused there.
+    const r = await post(id, { actor: 'a', to_state: 5 });
+    assert.equal(r.status, 409);
+    assert.equal((await r.json()).error, 'BAD_STATE');
+    assert.equal((await get(id, 'log')).events.length, 0);
+  });
+
   test('hash chain recomputes identically through the Node Blood oracle', async () => {
     const id = 'chain';
     await post(id, { actor: 'x', to_state: 1 });

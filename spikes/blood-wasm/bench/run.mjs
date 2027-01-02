@@ -51,21 +51,28 @@ out.size = { raw_bytes: raw.length, gzip9_bytes: zlib.gzipSync(raw, { level: 9 }
   out.node_blood_group_us = stats(batch); // one group = appendCheck + ulid + eventHash
 }
 
-// ── 4. cold start: fresh Miniflare → first successful append ─────────────────
+// ── 4. cold start ─────────────────────────────────────────────────────────────
+// Split in two: (a) the runtime comes up (mf.ready: workerd process spawn), then (b) the first
+// append on a fresh DO id (isolate start, wasm instantiate in the isolate, DO object + schema).
 {
-  const t = [];
+  const ready = [];
+  const firstAppend = [];
   for (let i = 0; i < COLD_SAMPLES; i++) {
     const mf = newMiniflare();
     const a = performance.now();
+    await mf.ready;
+    ready.push(performance.now() - a);
+    const b = performance.now();
     const r = await mf.dispatchFetch(`http://localhost/runs/cold-${i}/append`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ actor: 'agent:cold', to_state: 1 }),
     });
     await r.text();
-    t.push(performance.now() - a);
+    firstAppend.push(performance.now() - b);
     await mf.dispose();
   }
-  out.cold_fresh_miniflare_first_append_ms = stats(t);
+  out.cold_runtime_ready_ms = stats(ready);
+  out.cold_first_append_after_ready_ms = stats(firstAppend);
 }
 
 // ── 5. warm per-call latency, end to end through Miniflare dispatch ───────────

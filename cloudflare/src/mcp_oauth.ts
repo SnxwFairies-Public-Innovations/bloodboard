@@ -736,7 +736,7 @@ async function beginConsentResponse(
     ? await signToken(pending, secret, OAUTH_REQ_SIGNING_PREFIX)
     : null;
   const cookies = signedPending ? [buildPendingCookie(signedPending)] : undefined;
-  const redirectOrigin = new URL(pending.redirectUri).origin;
+  const redirectOrigin = normalizeAllowedFormActionOrigin(pending.redirectUri) ?? undefined;
   const sessionUser = await authenticateSessionCookie(request, env);
   if (sessionUser) {
     return htmlResponse(

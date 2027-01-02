@@ -682,16 +682,13 @@ test('Full OAuth 2.1 PKCE flow, replay protection, and refresh family revocation
     .find((part) => part.startsWith('form-action '));
   assert.ok(formActionDirective, 'Expected form-action directive in Content-Security-Policy');
   const formActionSources = formActionDirective.split(/\s+/).slice(1);
-  assert.ok(
-    formActionSources.includes('https://claude.ai'),
-    `Expected https://claude.ai in form-action, got: ${formActionDirective}`,
-  );
-  for (const unrelatedOrigin of ['https://chatgpt.com', 'https://oauth-redirect.googleusercontent.com', 'https://evil.example.org']) {
-    assert.ok(
-      !formActionSources.includes(unrelatedOrigin),
-      `Did not expect unrelated origin ${unrelatedOrigin} in form-action: ${formActionDirective}`,
-    );
-  }
+  assert.deepEqual(formActionSources, [
+    "'self'",
+    'https://github.com',
+    'https://accounts.google.com',
+    'https://vercel.com',
+    'https://claude.ai',
+  ]);
   const reqCookie = extractCookieValue(getAuth.headers.get('Set-Cookie'), 'bb_mcp_oauth_req');
   assert.ok(reqCookie);
   const html = await getAuth.text();

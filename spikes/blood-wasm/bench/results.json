@@ -1,0 +1,60 @@
+{
+  "generated_at": "2027-01-02T04:14:41.193Z",
+  "host": "linux x64 node v22.24.0",
+  "size": {
+    "raw_bytes": 6464,
+    "gzip9_bytes": 2609
+  },
+  "node_wasm_compile_instantiate_ms": {
+    "n": 29,
+    "p50": 0.019,
+    "p95": 0.036,
+    "max": 0.082
+  },
+  "node_blood_group_us": {
+    "n": 50,
+    "p50": 2.575,
+    "p95": 9.763,
+    "max": 18.386
+  },
+  "cold_fresh_miniflare_first_append_ms": {
+    "n": 7,
+    "p50": 91.337,
+    "p95": 147.32,
+    "max": 147.32
+  },
+  "warm_call_ms": {
+    "first_append_new_run": {
+      "n": 400,
+      "p50": 5.979,
+      "p95": 8.857,
+      "max": 34.326
+    },
+    "second_append_same_run": {
+      "n": 400,
+      "p50": 3.215,
+      "p95": 4.771,
+      "max": 9.143
+    },
+    "refused_append_no_write": {
+      "n": 400,
+      "p50": 2.569,
+      "p95": 3.87,
+      "max": 7.84
+    },
+    "all_calls": {
+      "n": 1200,
+      "p50": 3.328,
+      "p95": 7.485,
+      "max": 34.326
+    }
+  },
+  "warm_read_log_ms": {
+    "n": 100,
+    "p50": 2.112,
+    "p95": 2.902,
+    "max": 5.476
+  },
+  "budget_ms": 50,
+  "verdict_note": "Local workerd on a sandbox VM; end-to-end numbers include in-process Miniflare dispatch. Not an edge measurement."
+}

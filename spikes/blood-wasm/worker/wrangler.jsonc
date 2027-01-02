@@ -1,0 +1,11 @@
+// Spike config for local runs (wrangler dev / Miniflare). Do NOT deploy from this spike.
+{
+  "name": "blood-wasm-spike",
+  "main": "index.mjs",
+  "compatibility_date": "2025-09-01",
+  "rules": [{ "type": "CompiledWasm", "globs": ["**/*.wasm"] }],
+  "durable_objects": {
+    "bindings": [{ "name": "CAUSAL_LOG", "class_name": "CausalLog" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CausalLog"] }]
+}

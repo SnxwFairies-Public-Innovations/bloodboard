@@ -1,0 +1,10 @@
+/// Blood core for the causal run-log spike. Pure: no clock, no RNG, no imports, no globals.
+/// The host (Durable Object) owns storage and passes in timestamps, random bytes and the
+/// current run state; this package decides whether a transition is legal and encodes the ULID.
+Package {
+    name: "blood-causal-core"
+    version: "0.1.0"
+    entry: "causal.main"
+    caps: []
+    ffi: Ffi { symbols: ["b_causal_*"] }
+}

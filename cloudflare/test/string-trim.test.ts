@@ -31,6 +31,12 @@ const EDGE_DASH_TABLE = [
   '--@x--',
   ' - ',
   '-\t-',
+  'a-\n',
+  '-\n',
+  'a-\n-',
+  '---\n---',
+  '-\u2028',
+  '--😀--',
 ];
 
 const TRAILING_SLASH_TABLE = [
@@ -54,6 +60,10 @@ const TRAILING_SLASH_TABLE = [
   'x' + '/'.repeat(30),
   'x/' + '/'.repeat(30) + 'y',
   '/ /',
+  'a/\n',
+  '/\n',
+  'a/\r\n',
+  '😀/',
 ];
 
 test('trimEdgeChar matches the old /^-+|-+$/g replace on the table', () => {
@@ -79,7 +89,7 @@ test('helpers match the old regexes on seeded random inputs', () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 0x100000000;
   };
-  const alphabet = ['-', '/', 'a', 'b', '.'];
+  const alphabet = ['-', '/', 'a', 'b', '.', '\n', '\r', '\u2028', '😀'];
   for (let i = 0; i < 2000; i += 1) {
     const length = Math.floor(next() * 14);
     let s = '';

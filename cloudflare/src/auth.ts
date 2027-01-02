@@ -16,6 +16,9 @@ export interface AuthUser {
   provider: AuthProvider;
   workspaceId: string;
   isOwnerWorkspace: boolean;
+  handle?: string;
+  mcpScopes?: string[];
+  role?: string;
 }
 
 export interface AuthEnv {
@@ -30,8 +33,10 @@ export interface AuthEnv {
   VERCEL_CLIENT_ID?: string;
   VERCEL_CLIENT_SECRET?: string;
   ALLOWED_EMAILS?: string;
+  EXTRA_ALLOWED_EMAILS?: string;
   ALLOWED_GITHUB_LOGINS?: string;
   BLOODBOARD_API_KEY?: string;
+  MCP_OAUTH_EXTRA_REDIRECT_HOSTS?: string;
 }
 
 export interface AuthProvidersStatus {
@@ -59,7 +64,32 @@ interface OAuthStatePayload {
   nonce: string;
   provider: OAuthProvider;
   codeVerifier?: string;
+  next?: string;
   exp: number;
+}
+
+export interface McpAccessTokenPayload {
+  v: 1;
+  typ: 'mcp_access';
+  sub: string;
+  email: string;
+  name: string;
+  handle?: string;
+  workspaceId: string;
+  isOwnerWorkspace: boolean;
+  scope: string;
+  clientId: string;
+  role?: string;
+  exp: number;
+}
+
+interface IdentityRow {
+  id: string;
+  handle: string | null;
+  email: string | null;
+  display_name: string | null;
+  role: string | null;
+  workspace_id?: string | null;
 }
 
 interface VercelTokenResponse {
@@ -139,8 +169,11 @@ const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 const STATE_TTL_SECONDS = 10 * 60; // 10 minutes
 const SESSION_SIGNING_PREFIX = 'bb-session-v1:';
 const STATE_SIGNING_PREFIX = 'bb-oauth-state-v1:';
+export const MCP_ACCESS_TOKEN_PREFIX = 'bb_mcp_';
+const MCP_ACCESS_SIGNING_PREFIX = 'bb-mcp-access-v1:';
 const USER_AGENT = 'bloodboard-edge/1.0';
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const SAFE_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -155,7 +188,18 @@ function asNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function getSessionSecret(env: AuthEnv): string | null {
+export function sanitizeNextPath(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 256) return '/';
+  if (!trimmed.startsWith('/')) return '/';
+  if (trimmed.startsWith('//')) return '/';
+  if (trimmed.includes('\\')) return '/';
+  if (SAFE_CONTROL_CHAR_RE.test(trimmed)) return '/';
+  return trimmed;
+}
+
+export function getSessionSecret(env: AuthEnv): string | null {
   return asNonEmptyString(env.SESSION_SECRET);
 }
 
@@ -172,7 +216,10 @@ function parseAllowlist(raw: string | undefined): Set<string> {
 function isEmailAllowed(email: string, env: AuthEnv): boolean {
   const normalized = email.trim().toLowerCase();
   if (normalized.length === 0) return false;
-  return parseAllowlist(env.ALLOWED_EMAILS).has(normalized);
+  return (
+    parseAllowlist(env.ALLOWED_EMAILS).has(normalized) ||
+    parseAllowlist(env.EXTRA_ALLOWED_EMAILS).has(normalized)
+  );
 }
 
 function isGithubLoginAllowed(login: string, env: AuthEnv): boolean {
@@ -181,7 +228,7 @@ function isGithubLoginAllowed(login: string, env: AuthEnv): boolean {
   return parseAllowlist(env.ALLOWED_GITHUB_LOGINS).has(normalized);
 }
 
-function getOwnerWorkspaceId(env: AuthEnv): string {
+export function getOwnerWorkspaceId(env: AuthEnv): string {
   return asNonEmptyString(env.WORKSPACE_ID) ?? 'workspace';
 }
 
@@ -213,7 +260,7 @@ export function getProvidersStatus(env: AuthEnv): AuthProvidersStatus {
   };
 }
 
-function bytesToBase64Url(bytes: Uint8Array): string {
+export function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i]);
@@ -238,7 +285,7 @@ function base64UrlToBytes(input: string): Uint8Array | null {
   }
 }
 
-function randomBase64Url(byteLength: number): string {
+export function randomBase64Url(byteLength: number): string {
   const bytes = new Uint8Array(byteLength);
   crypto.getRandomValues(bytes);
   return bytesToBase64Url(bytes);
@@ -260,7 +307,7 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
   );
 }
 
-async function signToken(payload: object, secret: string, prefix: string): Promise<string> {
+export async function signToken(payload: object, secret: string, prefix: string): Promise<string> {
   const encodedPayload = bytesToBase64Url(textEncoder.encode(JSON.stringify(payload)));
   const key = await importHmacKey(secret);
   const sigBuffer = await crypto.subtle.sign(
@@ -272,7 +319,7 @@ async function signToken(payload: object, secret: string, prefix: string): Promi
   return `${encodedPayload}.${encodedSig}`;
 }
 
-async function verifyToken(token: string, secret: string, prefix: string): Promise<unknown> {
+export async function verifyToken(token: string, secret: string, prefix: string): Promise<unknown> {
   const dotIndex = token.indexOf('.');
   if (dotIndex <= 0 || dotIndex !== token.lastIndexOf('.')) return null;
 
@@ -302,7 +349,7 @@ async function verifyToken(token: string, secret: string, prefix: string): Promi
   }
 }
 
-async function sha256Hex(input: string): Promise<string> {
+export async function sha256Hex(input: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', toArrayBuffer(textEncoder.encode(input)));
   const bytes = new Uint8Array(digest);
   let hex = '';
@@ -312,12 +359,12 @@ async function sha256Hex(input: string): Promise<string> {
   return hex;
 }
 
-async function computePkceChallenge(verifier: string): Promise<string> {
+export async function computePkceChallenge(verifier: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', toArrayBuffer(textEncoder.encode(verifier)));
   return bytesToBase64Url(new Uint8Array(digest));
 }
 
-async function timingSafeStringEqual(a: string, b: string): Promise<boolean> {
+export async function timingSafeStringEqual(a: string, b: string): Promise<boolean> {
   const [digestA, digestB] = await Promise.all([
     crypto.subtle.digest('SHA-256', toArrayBuffer(textEncoder.encode(a))),
     crypto.subtle.digest('SHA-256', toArrayBuffer(textEncoder.encode(b))),
@@ -331,7 +378,7 @@ async function timingSafeStringEqual(a: string, b: string): Promise<boolean> {
   return diff === 0;
 }
 
-function getCookie(request: Request, name: string): string | null {
+export function getCookie(request: Request, name: string): string | null {
   const header = request.headers.get('Cookie');
   if (!header) return null;
   for (const part of header.split(';')) {
@@ -375,7 +422,7 @@ function clearSessionCookie(): string {
   return `${SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
 }
 
-function nowSeconds(): number {
+export function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
 
@@ -530,6 +577,7 @@ function isValidStatePayload(value: unknown): value is OAuthStatePayload {
   if (!isOAuthProvider(value.provider)) return false;
   if (typeof value.nonce !== 'string' || value.nonce.length < 16) return false;
   if (value.codeVerifier !== undefined && typeof value.codeVerifier !== 'string') return false;
+  if (value.next !== undefined && typeof value.next !== 'string') return false;
   if (typeof value.exp !== 'number' || !Number.isFinite(value.exp)) return false;
   return true;
 }
@@ -618,11 +666,13 @@ async function handleGithubStart(request: Request, env: AuthEnv): Promise<Respon
     return authErrorResponse(request, 'oauth_not_configured', 503);
   }
 
+  const nextPath = sanitizeNextPath(new URL(request.url).searchParams.get('next'));
   const nonce = randomBase64Url(32);
   const statePayload: OAuthStatePayload = {
     v: 1,
     nonce,
     provider: 'github',
+    ...(nextPath !== '/' ? { next: nextPath } : {}),
     exp: nowSeconds() + STATE_TTL_SECONDS,
   };
   const signedStateCookie = await signToken(statePayload, secret, STATE_SIGNING_PREFIX);
@@ -651,7 +701,8 @@ async function handleGithubCallback(request: Request, env: AuthEnv): Promise<Res
     return authErrorResponse(request, 'access_denied', 400, true);
   }
 
-  if (!(await verifyOAuthState(request, url, 'github', secret))) {
+  const statePayload = await verifyOAuthState(request, url, 'github', secret);
+  if (!statePayload) {
     return authErrorResponse(request, 'invalid_state', 400, true);
   }
 
@@ -777,7 +828,7 @@ async function handleGithubCallback(request: Request, env: AuthEnv): Promise<Res
     secret,
   );
 
-  return redirectResponse('/', [sessionCookie, clearStateCookie()]);
+  return redirectResponse(sanitizeNextPath(statePayload.next), [sessionCookie, clearStateCookie()]);
 }
 
 async function handleGoogleStart(request: Request, env: AuthEnv): Promise<Response> {
@@ -788,11 +839,13 @@ async function handleGoogleStart(request: Request, env: AuthEnv): Promise<Respon
     return authErrorResponse(request, 'oauth_not_configured', 503);
   }
 
+  const nextPath = sanitizeNextPath(new URL(request.url).searchParams.get('next'));
   const nonce = randomBase64Url(32);
   const statePayload: OAuthStatePayload = {
     v: 1,
     nonce,
     provider: 'google',
+    ...(nextPath !== '/' ? { next: nextPath } : {}),
     exp: nowSeconds() + STATE_TTL_SECONDS,
   };
   const signedStateCookie = await signToken(statePayload, secret, STATE_SIGNING_PREFIX);
@@ -823,7 +876,8 @@ async function handleGoogleCallback(request: Request, env: AuthEnv): Promise<Res
     return authErrorResponse(request, 'access_denied', 400, true);
   }
 
-  if (!(await verifyOAuthState(request, url, 'google', secret))) {
+  const statePayload = await verifyOAuthState(request, url, 'google', secret);
+  if (!statePayload) {
     return authErrorResponse(request, 'invalid_state', 400, true);
   }
 
@@ -917,7 +971,7 @@ async function handleGoogleCallback(request: Request, env: AuthEnv): Promise<Res
     secret,
   );
 
-  return redirectResponse('/', [sessionCookie, clearStateCookie()]);
+  return redirectResponse(sanitizeNextPath(statePayload.next), [sessionCookie, clearStateCookie()]);
 }
 
 function normalizeVercelAvatar(value: unknown): string | undefined {
@@ -937,6 +991,7 @@ async function handleVercelStart(request: Request, env: AuthEnv): Promise<Respon
     return authErrorResponse(request, 'oauth_not_configured', 503);
   }
 
+  const nextPath = sanitizeNextPath(new URL(request.url).searchParams.get('next'));
   const nonce = randomBase64Url(32);
   const codeVerifier = randomBase64Url(32);
   const codeChallenge = await computePkceChallenge(codeVerifier);
@@ -945,6 +1000,7 @@ async function handleVercelStart(request: Request, env: AuthEnv): Promise<Respon
     nonce,
     provider: 'vercel',
     codeVerifier,
+    ...(nextPath !== '/' ? { next: nextPath } : {}),
     exp: nowSeconds() + STATE_TTL_SECONDS,
   };
   const signedStateCookie = await signToken(statePayload, secret, STATE_SIGNING_PREFIX);
@@ -1078,7 +1134,7 @@ async function handleVercelCallback(request: Request, env: AuthEnv): Promise<Res
     secret,
   );
 
-  return redirectResponse('/', [sessionCookie, clearStateCookie()]);
+  return redirectResponse(sanitizeNextPath(statePayload.next), [sessionCookie, clearStateCookie()]);
 }
 
 async function lookupPersonalApiKey(
@@ -1134,63 +1190,145 @@ async function lookupPersonalApiKey(
     const msg = err instanceof Error ? err.message : String(err);
     // Gracefully handle missing bb_api_keys table before first creation; never fail open.
     if (!msg.toLowerCase().includes('no such table')) {
-      console.error('bb_api_keys lookup error:', msg);
+      console.error('bb_api_keys lookup failed');
     }
     return null;
   }
 }
 
-async function handleMe(request: Request, env: AuthEnv): Promise<Response> {
-  const providers = getProvidersStatus(env);
-  const user = await authenticateRequest(request, env);
-  if (!user) {
-    return jsonResponse({ authenticated: false, providers }, 401);
+function normalizeOptHandle(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().replace(/^@+/, '').toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(trimmed)) return undefined;
+  return `@${trimmed}`;
+}
+
+export async function signMcpAccessToken(
+  payload: McpAccessTokenPayload,
+  secret: string,
+): Promise<string> {
+  const signed = await signToken(payload, secret, MCP_ACCESS_SIGNING_PREFIX);
+  return `${MCP_ACCESS_TOKEN_PREFIX}${signed}`;
+}
+
+function isValidMcpAccessPayload(value: unknown): value is McpAccessTokenPayload {
+  if (!isRecord(value)) return false;
+  if (value.v !== 1 || value.typ !== 'mcp_access') return false;
+  if (typeof value.sub !== 'string' || value.sub.length === 0) return false;
+  if (typeof value.email !== 'string') return false;
+  if (typeof value.name !== 'string' || value.name.length === 0) return false;
+  if (value.handle !== undefined && typeof value.handle !== 'string') return false;
+  if (typeof value.workspaceId !== 'string' || value.workspaceId.trim().length === 0) return false;
+  if (typeof value.isOwnerWorkspace !== 'boolean') return false;
+  if (typeof value.scope !== 'string') return false;
+  if (typeof value.clientId !== 'string' || value.clientId.length === 0) return false;
+  if (value.role !== undefined && typeof value.role !== 'string') return false;
+  if (typeof value.exp !== 'number' || !Number.isFinite(value.exp)) return false;
+  return true;
+}
+
+export async function verifyMcpAccessToken(
+  token: string,
+  env: AuthEnv,
+): Promise<AuthUser | null> {
+  if (!token.startsWith(MCP_ACCESS_TOKEN_PREFIX)) return null;
+  const secret = getSessionSecret(env);
+  if (!secret) return null;
+  const raw = token.slice(MCP_ACCESS_TOKEN_PREFIX.length);
+  const decoded = await verifyToken(raw, secret, MCP_ACCESS_SIGNING_PREFIX);
+  if (!isValidMcpAccessPayload(decoded)) return null;
+  if (decoded.exp <= nowSeconds()) return null;
+
+  const workspaceId = asNonEmptyString(decoded.workspaceId);
+  if (!workspaceId) return null;
+
+  const scopes = decoded.scope
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  const user: AuthUser = {
+    id: decoded.sub,
+    email: decoded.email,
+    name: decoded.name,
+    provider: 'api_key',
+    workspaceId,
+    isOwnerWorkspace: decoded.isOwnerWorkspace,
+    mcpScopes: scopes,
+  };
+  const handle = normalizeOptHandle(decoded.handle);
+  if (handle) user.handle = handle;
+  const role = asNonEmptyString(decoded.role);
+  if (role) user.role = role;
+  return user;
+}
+
+async function lookupIdentityByTokenHash(
+  token: string,
+  db: D1Database,
+  env: AuthEnv,
+): Promise<AuthUser | null> {
+  try {
+    const tokenHash = await sha256Hex(token);
+    let row: IdentityRow | null = null;
+    try {
+      row = await db
+        .prepare(
+          'SELECT id, handle, email, display_name, role, workspace_id FROM identities WHERE token_hash = ? LIMIT 1',
+        )
+        .bind(tokenHash)
+        .first<IdentityRow>();
+    } catch (innerErr) {
+      const innerMsg = innerErr instanceof Error ? innerErr.message : String(innerErr);
+      if (innerMsg.toLowerCase().includes('no such column') && innerMsg.toLowerCase().includes('workspace_id')) {
+        row = await db
+          .prepare(
+            'SELECT id, handle, email, display_name, role FROM identities WHERE token_hash = ? LIMIT 1',
+          )
+          .bind(tokenHash)
+          .first<IdentityRow>();
+      } else {
+        throw innerErr;
+      }
+    }
+
+    if (!row) return null;
+    const ownerWorkspaceId = getOwnerWorkspaceId(env);
+    const workspaceId = asNonEmptyString(row.workspace_id) ?? ownerWorkspaceId;
+    const isOwnerWorkspace = workspaceId === ownerWorkspaceId;
+    const handle = normalizeOptHandle(row.handle);
+    const email = asNonEmptyString(row.email) ?? (handle ? `${handle.slice(1)}@bloodboard.local` : 'agent@bloodboard.local');
+    const name = asNonEmptyString(row.display_name) ?? handle ?? 'Agent Identity';
+    const user: AuthUser = {
+      id: `identity:${row.id}`,
+      email,
+      name,
+      provider: 'api_key',
+      workspaceId,
+      isOwnerWorkspace,
+    };
+    if (handle) user.handle = handle;
+    const role = asNonEmptyString(row.role);
+    if (role) {
+      user.role = role;
+      if (role.toLowerCase() === 'observer') {
+        user.mcpScopes = ['mcp:read'];
+      }
+    }
+    return user;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.toLowerCase().includes('no such table')) {
+      console.error('identities lookup failed');
+    }
+    return null;
   }
-  return jsonResponse({ authenticated: true, user, providers }, 200);
 }
 
-function handleLogout(): Response {
-  return jsonResponse(
-    { ok: true, authenticated: false },
-    200,
-    undefined,
-    [clearSessionCookie(), clearStateCookie()],
-  );
-}
-
-export async function authenticateRequest(
+export async function authenticateSessionCookie(
   request: Request,
   env: AuthEnv,
 ): Promise<AuthUser | null> {
-  // 1. Bearer API key auth for headless MCP/agent clients:
-  //    checks env BLOODBOARD_API_KEY (constant-time) OR SHA-256 hashed personal keys in D1 bb_api_keys.
-  const bearer = extractBearerToken(request);
-  if (bearer.present) {
-    if (!bearer.token) {
-      return null;
-    }
-    const expectedKey = asNonEmptyString(env.BLOODBOARD_API_KEY);
-    if (expectedKey) {
-      const matches = await timingSafeStringEqual(bearer.token, expectedKey);
-      if (matches) {
-        const ownerWorkspaceId = getOwnerWorkspaceId(env);
-        return {
-          id: 'api_key',
-          email: 'api-key@bloodboard.local',
-          name: 'API Key Client',
-          provider: 'api_key',
-          workspaceId: ownerWorkspaceId,
-          isOwnerWorkspace: true,
-        };
-      }
-    }
-    if (env.DB) {
-      return lookupPersonalApiKey(bearer.token, env.DB, env);
-    }
-    return null;
-  }
-
-  // 2. Signed HttpOnly session cookie (HMAC-SHA256, 7-day expiry).
   const secret = getSessionSecret(env);
   if (!secret) {
     return null;
@@ -1231,6 +1369,68 @@ export async function authenticateRequest(
     user.avatarUrl = decoded.avatarUrl;
   }
   return user;
+}
+
+async function handleMe(request: Request, env: AuthEnv): Promise<Response> {
+  const providers = getProvidersStatus(env);
+  const user = await authenticateRequest(request, env);
+  if (!user) {
+    return jsonResponse({ authenticated: false, providers }, 401);
+  }
+  return jsonResponse({ authenticated: true, user, providers }, 200);
+}
+
+function handleLogout(): Response {
+  return jsonResponse(
+    { ok: true, authenticated: false },
+    200,
+    undefined,
+    [clearSessionCookie(), clearStateCookie()],
+  );
+}
+
+export async function authenticateRequest(
+  request: Request,
+  env: AuthEnv,
+): Promise<AuthUser | null> {
+  // 1. Bearer auth for headless MCP/agent clients:
+  //    a) OAuth 2.1 MCP access token (bb_mcp_<payload>.<sig>)
+  //    b) env BLOODBOARD_API_KEY (constant-time)
+  //    c) SHA-256 hashed personal keys in D1 bb_api_keys
+  //    d) SHA-256 hashed agent tokens in D1 identities.token_hash
+  const bearer = extractBearerToken(request);
+  if (bearer.present) {
+    if (!bearer.token) {
+      return null;
+    }
+    if (bearer.token.startsWith(MCP_ACCESS_TOKEN_PREFIX)) {
+      return verifyMcpAccessToken(bearer.token, env);
+    }
+    const expectedKey = asNonEmptyString(env.BLOODBOARD_API_KEY);
+    if (expectedKey) {
+      const matches = await timingSafeStringEqual(bearer.token, expectedKey);
+      if (matches) {
+        const ownerWorkspaceId = getOwnerWorkspaceId(env);
+        return {
+          id: 'api_key',
+          email: 'api-key@bloodboard.local',
+          name: 'API Key Client',
+          provider: 'api_key',
+          workspaceId: ownerWorkspaceId,
+          isOwnerWorkspace: true,
+        };
+      }
+    }
+    if (env.DB) {
+      const apiKeyUser = await lookupPersonalApiKey(bearer.token, env.DB, env);
+      if (apiKeyUser) return apiKeyUser;
+      return lookupIdentityByTokenHash(bearer.token, env.DB, env);
+    }
+    return null;
+  }
+
+  // 2. Signed HttpOnly session cookie (HMAC-SHA256, 7-day expiry).
+  return authenticateSessionCookie(request, env);
 }
 
 export async function handleAuthRequest(request: Request, env: AuthEnv): Promise<Response> {

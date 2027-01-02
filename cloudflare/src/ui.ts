@@ -1,4 +1,5 @@
 import type { AuthUser } from './auth';
+import { renderCookieConsentBundle } from './legal';
 import { EXTRA_VIEWS_SCRIPT, EXTRA_VIEWS_STYLES } from './ui-views';
 
 export interface RenderAppOptions {
@@ -278,9 +279,39 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   font-size: 11px;
   color: var(--dim);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px 10px;
+}
+.login-footer a, .sidebar-legal a {
+  color: var(--muted);
+  text-decoration: none;
+}
+.login-footer a:hover, .sidebar-legal a:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.cookie-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.cookie-link-btn:hover { color: var(--text); }
+.sidebar-legal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 4px 2px 0;
+  font-size: 10.5px;
+  color: var(--dim);
 }
 .login-footer-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--dim); }
 
@@ -1923,8 +1954,8 @@ const CLIENT_SCRIPT = `
       + '<main class="login-card">'
       + '<div class="login-head">'
       + '<div class="brand-mark lg">' + LOGO_SVG_LG + '</div>'
-      + '<h1 class="login-wordmark">bloodboard</h1>'
-      + '<p class="login-subtitle">SnxwFairies Agent Control Plane &middot; 100% Cloudflare</p>'
+      + '<h1 class="login-wordmark">BloodBoard</h1>'
+      + '<p class="login-subtitle">by SnxwFairies &middot; Agent Control Plane</p>'
       + '<div class="login-runtime-pill"><span class="dot dot-emerald"></span><span>Workers + D1 &middot; zero demo mode</span></div>'
       + '</div>'
       + (errMsg ? '<div class="login-alert" role="alert">' + esc(errMsg) + '</div>' : '')
@@ -1941,7 +1972,11 @@ const CLIENT_SCRIPT = `
       + '</form>'
       + '</details>'
       + '<div class="login-footer">'
-      + '<span>snxwboard.app</span><span class="login-footer-dot"></span><span>Isolated tenant workspaces</span>'
+      + '<span>snxwboard.app</span><span class="login-footer-dot"></span>'
+      + '<a href="/privacy">Privacy</a>'
+      + '<a href="/terms">Terms</a>'
+      + '<a href="/support">Support</a>'
+      + '<button type="button" class="cookie-link-btn" data-bb-open-cookies>Your Cookie Choices</button>'
       + '</div>'
       + '</main>'
       + '</div>';
@@ -2026,7 +2061,7 @@ const CLIENT_SCRIPT = `
       + '<div class="sidebar-brand">'
       + '<span class="brand-mark">' + LOGO_SVG_SM + '</span>'
       + '<span class="sidebar-brand-text">'
-      + '<span class="sidebar-brand-name">bloodboard</span>'
+      + '<span class="sidebar-brand-name">BloodBoard</span>'
       + '<span class="sidebar-conn" id="conn-indicator"><span class="dot dot-amber"></span><span>Connecting…</span></span>'
       + '</span>'
       + '</div>'
@@ -2062,6 +2097,12 @@ const CLIENT_SCRIPT = `
       + '<div class="user-actions">'
       + '<span class="provider-pill">' + esc(providerLabel(u.provider)) + '</span>'
       + '<button type="button" class="btn btn-ghost btn-sm" id="logout-btn">' + ICONS.logout + '<span>Sign out</span></button>'
+      + '</div>'
+      + '<div class="sidebar-legal">'
+      + '<a href="/privacy">Privacy</a>'
+      + '<a href="/terms">Terms</a>'
+      + '<a href="/support">Support</a>'
+      + '<button type="button" class="cookie-link-btn" data-bb-open-cookies>Your Cookie Choices</button>'
       + '</div>'
       + '</div>'
       + '</aside>'
@@ -3563,22 +3604,27 @@ export function renderAppHtml(opts: RenderAppOptions): string {
     user: opts.user ?? null,
   });
 
+  const cookieBanner = renderCookieConsentBundle();
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark" />
-<title>bloodboard — SnxwFairies Agent Control Plane</title>
+<title>BloodBoard — by SnxwFairies</title>
 <link rel="icon" type="image/svg+xml" href="${FAVICON_DATA_URI}" />
 <style>${STYLES}</style>
 <style id="bb-extra-views-styles">${EXTRA_VIEWS_STYLES}</style>
+<style id="bb-cookie-consent-styles">${cookieBanner.css}</style>
 </head>
 <body>
 <div id="app"></div>
 <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+${cookieBanner.html}
 <script>window.__BB_BOOT__ = ${boot};</script>
 <script>${CLIENT_SCRIPT}</script>
+<script>${cookieBanner.script}</script>
 </body>
 </html>`;
 }

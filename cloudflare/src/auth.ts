@@ -3,6 +3,7 @@
 // Strictly fail-closed with zero demo mode or fallback secrets.
 
 import type { D1Database } from '@cloudflare/workers-types';
+import { trimTrailingChar } from './string-trim';
 
 export type AuthProvider = 'github' | 'google' | 'vercel' | 'api_key';
 
@@ -1435,7 +1436,7 @@ export async function authenticateRequest(
 
 export async function handleAuthRequest(request: Request, env: AuthEnv): Promise<Response> {
   const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const path = trimTrailingChar(url.pathname, '/') || '/';
   const method = request.method.toUpperCase();
 
   switch (path) {

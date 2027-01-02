@@ -1,5 +1,6 @@
 import type { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 import type { AuthEnv, AuthUser } from "./auth";
+import { trimEdgeChar, trimTrailingChar } from "./string-trim";
 
 export interface Env extends AuthEnv {
   DB: D1Database;
@@ -880,11 +881,12 @@ function actorHandle(user: AuthUser): string {
   const explicit = normalizeHandle(user.handle);
   if (explicit) return explicit;
   if (user.provider === "api_key") return "@api";
-  const base = (user.email.split("@")[0] || user.name || user.id)
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
+  const base = trimEdgeChar(
+    (user.email.split("@")[0] || user.name || user.id)
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-"),
+    "-",
+  ).slice(0, 40);
   return `@${base || "operator"}`;
 }
 
@@ -958,11 +960,10 @@ function normalizeTags(raw: unknown): string[] {
 }
 
 function slugify(value: string): string {
-  const cleaned = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 80);
+  const cleaned = trimEdgeChar(
+    value.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+    "-",
+  ).slice(0, 80);
   return cleaned || `doc-${crypto.randomUUID().slice(0, 8)}`;
 }
 
@@ -4896,7 +4897,7 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
   }
 
   const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const path = trimTrailingChar(url.pathname, "/") || "/";
   const method = request.method.toUpperCase();
 
   try {

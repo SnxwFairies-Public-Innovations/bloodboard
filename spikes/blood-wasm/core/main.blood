@@ -1,0 +1,22 @@
+namespace causal
+
+/// Exports are kept only when reachable from the entry, so the entry anchors them.
+pub fn main() -> u8 { 0 }
+
+@export("b_causal_append_check")
+pub fn b_append_check(head_seq: u64, expected_head: u64, parent_seq: u64, from: u32, to: u32) -> i64 {
+    append_check(head_seq, expected_head, parent_seq, from, to)
+}
+
+@export("b_causal_ulid")
+pub fn b_ulid(time_ms: u64, rand_hi: u64, rand_lo: u64, mut out: [u8]) -> i64 {
+    ulid_encode(time_ms, rand_hi, rand_lo, mut out)
+}
+
+@export("b_causal_event_hash")
+pub fn b_event_hash(prev_hash: u64, seq: u64, parent_seq: u64, from: u32, to: u32, ulid: [u8], actor: [u8]) -> u64 {
+    event_hash(prev_hash, seq, parent_seq, from, to, ulid, actor)
+}
+
+@export("b_causal_root")
+pub fn b_root(flag: u32) -> u32 { flag }

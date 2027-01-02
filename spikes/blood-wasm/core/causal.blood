@@ -1,0 +1,104 @@
+namespace causal
+
+// ── Run states ────────────────────────────────────────────────────────────────
+// 0 Queued, 1 Running, 2 Succeeded, 3 Failed, 4 Cancelled. Terminal states have no outgoing edge.
+
+@inline
+pub fn is_state(s: u32) -> bool { s <= 4 }
+
+/// Legal edges: Queued -> Running | Cancelled; Running -> Succeeded | Failed | Cancelled.
+pub fn transition_ok(from: u32, to: u32) -> bool {
+    if from == 0 { return to == 1 || to == 4 }
+    if from == 1 { return to == 2 || to == 3 || to == 4 }
+    false
+}
+
+// Error codes returned as negative i64 (never written to the log).
+pub const ERR_BAD_STATE: i64 = -1
+pub const ERR_BAD_TRANSITION: i64 = -2
+pub const ERR_PARENT_NOT_FOUND: i64 = -3
+pub const ERR_SEQ_RANGE: i64 = -4
+pub const ERR_TIME_RANGE: i64 = -5
+pub const ERR_OUT_TOO_SHORT: i64 = -6
+pub const ERR_STALE_HEAD: i64 = -7
+
+/// Next sequence number for an append, or a negative error code.
+/// `head_seq` is the last committed seq (0 when the log is empty). `expected_head` is the head
+/// the caller last read: if the log has moved on, the append is stale and is refused. `parent_seq`
+/// must be 0 (no parent) or an already committed seq. Seqs are 1-based and dense.
+pub fn append_check(head_seq: u64, expected_head: u64, parent_seq: u64, from: u32, to: u32) -> i64 {
+    if !is_state(from) || !is_state(to) { return ERR_BAD_STATE }
+    if !transition_ok(from, to) { return ERR_BAD_TRANSITION }
+    if expected_head != head_seq { return ERR_STALE_HEAD }
+    if parent_seq > head_seq { return ERR_PARENT_NOT_FOUND }
+    if head_seq >= 4611686018427387904 { return ERR_SEQ_RANGE }
+    (head_seq + 1).to_i64()
+}
+
+// ── ULID (Crockford base32, 26 chars) ─────────────────────────────────────────
+// 128 bits = 48-bit time ms || 80-bit randomness. Represented as hi:lo u64 words.
+// Char i carries the 5 bits at offset 125 - 5*i of the 130-bit big-endian value.
+
+pub const ALPHABET: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+@overflow(wrap)
+@inline
+fn bits5(hi: u64, lo: u64, o: u64) -> u64 {
+    if o >= 64 { return (hi >> (o - 64)) & 31 }
+    if o + 5 <= 64 { return (lo >> o) & 31 }
+    ((lo >> o) | (hi << (64 - o))) & 31
+}
+
+/// Writes 26 ASCII bytes into `out`. Returns 26, or a negative error code.
+@overflow(wrap)
+pub fn ulid_encode(time_ms: u64, rand_hi: u64, rand_lo: u64, mut out: [u8]) -> i64 {
+    if time_ms >= 281474976710656 { return ERR_TIME_RANGE }
+    if out.len < 26 { return ERR_OUT_TOO_SHORT }
+    let hi: u64 = (time_ms << 16) | (rand_hi & 65535)
+    let lo: u64 = rand_lo
+    for i: u64 in 0..26 {
+        let v: u64 = bits5(hi, lo, 125 - 5 * i)
+        out[i] = std.text.byte(ALPHABET, v)
+    }
+    26
+}
+
+// ── Causal hash chain ─────────────────────────────────────────────────────────
+// FNV-1a style fold over the event fields, chained through prev_hash. Not cryptographic:
+// it detects accidental reordering or edits in the spike's log, nothing more.
+
+pub const FNV_PRIME: u64 = 1099511628211
+pub const FNV_BASIS: u64 = 14695981039346656037
+
+@overflow(wrap)
+fn fold_u64(h: u64, v: u64) -> u64 {
+    let x: u64 = h
+    for k: u64 in 0..8 {
+        x = (x ^ ((v >> (k * 8)) & 255)) * FNV_PRIME
+    }
+    x
+}
+
+@overflow(wrap)
+fn fold_bytes(h: u64, s: [u8]) -> u64 {
+    let x: u64 = fold_u64(h, s.len)
+    for i: u64 in 0..s.len {
+        x = (x ^ s[i].to_u64()) * FNV_PRIME
+    }
+    x
+}
+
+/// Chain hash for one event. Inputs are the previous event's hash (0 for the first event),
+/// the new seq and parent, the transition, the ULID text and the actor id.
+@overflow(wrap)
+pub fn event_hash(prev_hash: u64, seq: u64, parent_seq: u64, from: u32, to: u32, ulid: [u8], actor: [u8]) -> u64 {
+    let h: u64 = FNV_BASIS
+    h = fold_u64(h, prev_hash)
+    h = fold_u64(h, seq)
+    h = fold_u64(h, parent_seq)
+    h = fold_u64(h, from.to_u64())
+    h = fold_u64(h, to.to_u64())
+    h = fold_bytes(h, ulid)
+    h = fold_bytes(h, actor)
+    h
+}

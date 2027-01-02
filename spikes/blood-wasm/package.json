@@ -1,0 +1,17 @@
+{
+  "name": "@bloodboard/spike-blood-wasm",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Spike: Blood core compiled to wasm32-unknown-unknown, run inside a SQLite-backed Durable Object under Miniflare. Not deployed.",
+  "type": "module",
+  "scripts": {
+    "build:core": "sh ./build.sh",
+    "test": "node --test --test-timeout=120000 test/causal.test.mjs",
+    "bench": "node bench/run.mjs",
+    "dev": "cd worker && wrangler dev --local"
+  },
+  "devDependencies": {
+    "miniflare": "^4.20260730.0",
+    "wrangler": "^4.177.0"
+  }
+}

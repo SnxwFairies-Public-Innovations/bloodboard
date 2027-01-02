@@ -1,0 +1,66 @@
+{
+  "generated_at": "2027-01-02T04:18:35.136Z",
+  "host": "linux x64 node v22.24.0",
+  "size": {
+    "raw_bytes": 6464,
+    "gzip9_bytes": 2609
+  },
+  "node_wasm_compile_instantiate_ms": {
+    "n": 29,
+    "p50": 0.02,
+    "p95": 0.036,
+    "max": 0.038
+  },
+  "node_blood_group_us": {
+    "n": 50,
+    "p50": 2.058,
+    "p95": 4.524,
+    "max": 13.806
+  },
+  "cold_runtime_ready_ms": {
+    "n": 7,
+    "p50": 75.717,
+    "p95": 90.411,
+    "max": 90.411
+  },
+  "cold_first_append_after_ready_ms": {
+    "n": 7,
+    "p50": 11.365,
+    "p95": 31.828,
+    "max": 31.828
+  },
+  "warm_call_ms": {
+    "first_append_new_run": {
+      "n": 400,
+      "p50": 5.721,
+      "p95": 9.696,
+      "max": 41.902
+    },
+    "second_append_same_run": {
+      "n": 400,
+      "p50": 2.98,
+      "p95": 4.726,
+      "max": 22.044
+    },
+    "refused_append_no_write": {
+      "n": 400,
+      "p50": 2.401,
+      "p95": 3.959,
+      "max": 10.39
+    },
+    "all_calls": {
+      "n": 1200,
+      "p50": 3.056,
+      "p95": 7.072,
+      "max": 41.902
+    }
+  },
+  "warm_read_log_ms": {
+    "n": 100,
+    "p50": 1.954,
+    "p95": 3.554,
+    "max": 5.435
+  },
+  "budget_ms": 50,
+  "verdict_note": "Local workerd on a sandbox VM; end-to-end numbers include in-process Miniflare dispatch. Not an edge measurement."
+}

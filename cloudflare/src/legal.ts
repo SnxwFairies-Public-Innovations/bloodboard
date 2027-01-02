@@ -1,6 +1,8 @@
 // Public legal pages (/privacy, /terms, /support) and shared first-party
 // "Your Cookie Choices" consent banner for BloodBoard by SnxwFairies.
 
+import { trimTrailingChar } from './string-trim';
+
 const LEGAL_SECURITY_HEADERS: Record<string, string> = {
   'Cache-Control': 'public, max-age=300',
   'X-Content-Type-Options': 'nosniff',
@@ -391,7 +393,7 @@ function renderSupportHtml(): string {
 
 export function handleLegalRequest(request: Request): Response | null {
   const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const path = trimTrailingChar(url.pathname, '/') || '/';
   const method = request.method.toUpperCase();
 
   if (method !== 'GET' && method !== 'HEAD') {

@@ -2,6 +2,7 @@
 // Supports official Claude, ChatGPT/Codex, and Gemini MCP connectors.
 
 import type { D1Database } from '@cloudflare/workers-types';
+import { trimTrailingChar } from './string-trim';
 import {
   type AuthEnv,
   type AuthUser,
@@ -598,7 +599,7 @@ function renderOAuthErrorPage(title: string, message: string): string {
 
 export function handleOAuthDiscovery(request: Request): Response | null {
   const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const path = trimTrailingChar(url.pathname, '/') || '/';
   const method = request.method.toUpperCase();
 
   const isProtected =
@@ -1306,7 +1307,7 @@ async function handleToken(request: Request, env: McpOAuthEnv): Promise<Response
 
 export async function handleMcpOAuthRequest(request: Request, env: McpOAuthEnv): Promise<Response> {
   const url = new URL(request.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const path = trimTrailingChar(url.pathname, '/') || '/';
   const method = request.method.toUpperCase();
 
   if (method === 'OPTIONS') {

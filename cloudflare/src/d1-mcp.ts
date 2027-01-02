@@ -421,9 +421,18 @@ interface OpsEventRow {
   received_at: string;
 }
 
+interface ToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 interface ToolDefinition {
   name: string;
+  title: string;
   description: string;
+  annotations: ToolAnnotations;
   inputSchema: Record<string, unknown>;
 }
 
@@ -440,14 +449,21 @@ interface RpcResultEnvelope {
 }
 
 class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly extra?: Record<string, unknown>;
+
   constructor(
-    readonly status: number,
-    readonly code: string,
+    status: number,
+    code: string,
     message: string,
-    readonly extra?: Record<string, unknown>,
+    extra?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.extra = extra;
   }
 }
 
@@ -861,6 +877,8 @@ function newId(prefix: string): string {
 }
 
 function actorHandle(user: AuthUser): string {
+  const explicit = normalizeHandle(user.handle);
+  if (explicit) return explicit;
   if (user.provider === "api_key") return "@api";
   const base = (user.email.split("@")[0] || user.name || user.id)
     .toLowerCase()
@@ -2604,6 +2622,315 @@ async function postMessage(
     .first<MessageRecord>();
   if (!row) throw new ApiError(500, "insert_failed", "Failed to post message");
   return row;
+}
+
+async function listMessages(
+  env: Env,
+  user: AuthUser,
+  opts: {
+    toHandle?: string;
+    fromHandle?: string;
+    threadId?: string;
+    cardId?: string;
+    unreadOnly?: boolean;
+    sinceSeq?: unknown;
+    limit?: unknown;
+  } = {},
+): Promise<{ messages: MessageRecord[]; unread_count: number }> {
+  const ws = workspaceIdOf(user);
+  const conditions: string[] = ["workspace_id = ?"];
+  const binds: (string | number)[] = [ws];
+
+  let normalizedTo: string | null = null;
+  if (opts.toHandle?.trim()) {
+    normalizedTo = normalizeHandle(opts.toHandle);
+    if (!normalizedTo) throw new ApiError(400, "invalid_to_handle", "to_handle is invalid");
+    conditions.push("to_handle = ?");
+    binds.push(normalizedTo);
+  }
+  if (opts.fromHandle?.trim()) {
+    const normalizedFrom = normalizeHandle(opts.fromHandle);
+    if (!normalizedFrom) throw new ApiError(400, "invalid_from_handle", "from_handle is invalid");
+    conditions.push("from_handle = ?");
+    binds.push(normalizedFrom);
+  }
+  if (opts.threadId?.trim()) {
+    conditions.push("thread_id = ?");
+    binds.push(opts.threadId.trim());
+  }
+  if (opts.cardId?.trim()) {
+    conditions.push("card_id = ?");
+    binds.push(opts.cardId.trim());
+  }
+  if (opts.unreadOnly) {
+    conditions.push("status = 'unread'");
+  }
+  const sinceSeq = parseIntClamped(opts.sinceSeq, 0, 0, Number.MAX_SAFE_INTEGER);
+  if (sinceSeq > 0) {
+    conditions.push("seq > ?");
+    binds.push(sinceSeq);
+  }
+
+  const limit = parseIntClamped(opts.limit, 20, 1, 100);
+  const orderSql = sinceSeq > 0 ? "ORDER BY seq ASC" : "ORDER BY seq DESC";
+
+  const unreadSql = normalizedTo
+    ? "SELECT COUNT(*) AS n FROM messages WHERE workspace_id = ? AND to_handle = ? AND status = 'unread'"
+    : "SELECT COUNT(*) AS n FROM messages WHERE workspace_id = ? AND status = 'unread'";
+  const unreadBinds = normalizedTo ? [ws, normalizedTo] : [ws];
+
+  const [messagesRes, unreadRow] = await Promise.all([
+    env.DB.prepare(
+      `SELECT seq, id, thread_id, card_id, from_handle, to_handle, command, body, status, created_at, updated_at
+         FROM messages
+        WHERE ${conditions.join(" AND ")}
+        ${orderSql}
+        LIMIT ?`,
+    )
+      .bind(...binds, limit)
+      .all<MessageRecord>(),
+    env.DB.prepare(unreadSql).bind(...unreadBinds).first<{ n: number }>(),
+  ]);
+
+  return {
+    messages: messagesRes.results ?? [],
+    unread_count: Number(unreadRow?.n ?? 0),
+  };
+}
+
+async function ackMessages(
+  env: Env,
+  user: AuthUser,
+  opts: {
+    messageIds?: string[];
+    threadId?: string;
+    toHandle?: string;
+  },
+): Promise<{ ok: true; acknowledged_count: number; message_ids?: string[]; thread_id?: string }> {
+  const ws = workspaceIdOf(user);
+  const now = nowIso();
+  const ids = (opts.messageIds ?? [])
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0 && id.length <= 200)
+    .slice(0, 100);
+
+  if (ids.length > 0) {
+    const placeholders = ids.map(() => "?").join(", ");
+    const res = await env.DB.prepare(
+      `UPDATE messages
+          SET status = 'done', updated_at = ?
+        WHERE workspace_id = ? AND id IN (${placeholders}) AND status <> 'done'`,
+    )
+      .bind(now, ws, ...ids)
+      .run();
+    return {
+      ok: true,
+      acknowledged_count: Number(res.meta?.changes ?? 0),
+      message_ids: ids,
+    };
+  }
+
+  const threadId = opts.threadId?.trim();
+  if (!threadId) {
+    throw new ApiError(400, "invalid_input", "message_ids or thread_id is required");
+  }
+
+  if (opts.toHandle?.trim()) {
+    const normalizedTo = normalizeHandle(opts.toHandle);
+    if (!normalizedTo) throw new ApiError(400, "invalid_to_handle", "to_handle is invalid");
+    const res = await env.DB.prepare(
+      `UPDATE messages
+          SET status = 'done', updated_at = ?
+        WHERE workspace_id = ? AND thread_id = ? AND to_handle = ? AND status <> 'done'`,
+    )
+      .bind(now, ws, threadId, normalizedTo)
+      .run();
+    return {
+      ok: true,
+      acknowledged_count: Number(res.meta?.changes ?? 0),
+      thread_id: threadId,
+    };
+  }
+
+  const res = await env.DB.prepare(
+    `UPDATE messages
+        SET status = 'done', updated_at = ?
+      WHERE workspace_id = ? AND thread_id = ? AND status <> 'done'`,
+  )
+    .bind(now, ws, threadId)
+    .run();
+  return {
+    ok: true,
+    acknowledged_count: Number(res.meta?.changes ?? 0),
+    thread_id: threadId,
+  };
+}
+
+async function ackSingleMessage(
+  env: Env,
+  user: AuthUser,
+  messageId: string,
+): Promise<{ ok: true; id: string; status: "done"; acknowledged_count: number }> {
+  const ws = workspaceIdOf(user);
+  const id = messageId.trim();
+  if (!id) throw new ApiError(400, "invalid_id", "Message id is required");
+
+  const existing = await env.DB.prepare(
+    "SELECT id FROM messages WHERE workspace_id = ? AND id = ? LIMIT 1",
+  )
+    .bind(ws, id)
+    .first<{ id: string }>();
+  if (!existing) throw new ApiError(404, "not_found", "Message not found");
+
+  const res = await env.DB.prepare(
+    "UPDATE messages SET status = 'done', updated_at = ? WHERE workspace_id = ? AND id = ? AND status <> 'done'",
+  )
+    .bind(nowIso(), ws, id)
+    .run();
+  return {
+    ok: true,
+    id,
+    status: "done",
+    acknowledged_count: Number(res.meta?.changes ?? 0),
+  };
+}
+
+async function askAgentOrSupervisor(
+  env: Env,
+  user: AuthUser,
+  args: Record<string, unknown>,
+  fixedToHandle?: string,
+): Promise<Record<string, unknown>> {
+  const ws = workspaceIdOf(user);
+  const toHandleRaw = fixedToHandle ?? args.to_handle;
+  const toHandle = normalizeHandle(toHandleRaw);
+  if (!toHandle) throw new ApiError(400, "invalid_to_handle", "to_handle is required");
+
+  const body =
+    optionalString(args.message, 65_536) ??
+    optionalString(args.body, 65_536);
+  if (!body) throw new ApiError(400, "invalid_message", "message is required");
+
+  const threadId =
+    optionalString(args.thread_id, 200) ??
+    `thr_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+
+  const inserted = await postMessage(env, user, {
+    to_handle: toHandle,
+    from_handle: args.from_handle,
+    thread_id: threadId,
+    card_id: args.card_id,
+    command: fixedToHandle === "@supervisor" ? "ask_supervisor" : "ask_agent",
+    body,
+  });
+
+  const waitSeconds = parseIntClamped(args.wait_seconds, 15, 0, 20);
+  if (waitSeconds > 0) {
+    const deadline = Date.now() + waitSeconds * 1000;
+    while (true) {
+      const reply = await env.DB.prepare(
+        `SELECT seq, id, thread_id, card_id, from_handle, to_handle, command, body, status, created_at, updated_at
+           FROM messages
+          WHERE workspace_id = ? AND thread_id = ? AND seq > ? AND from_handle <> ?
+          ORDER BY seq ASC
+          LIMIT 1`,
+      )
+        .bind(ws, threadId, inserted.seq, inserted.from_handle)
+        .first<MessageRecord>();
+      if (reply) {
+        return {
+          status: "replied",
+          thread_id: threadId,
+          request_message_id: inserted.id,
+          reply,
+        };
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(1000, remaining)));
+    }
+  }
+
+  return {
+    status: "queued",
+    thread_id: threadId,
+    request_message_id: inserted.id,
+    hint: "Message delivered to the BloodBoard bus. Call read_messages with this thread_id to fetch the reply.",
+  };
+}
+
+async function searchWorkspace(
+  env: Env,
+  user: AuthUser,
+  queryRaw: unknown,
+  limitRaw?: unknown,
+): Promise<Record<string, unknown>> {
+  const query = optionalString(queryRaw, 200);
+  if (!query) throw new ApiError(400, "invalid_query", "query is required");
+  const ws = workspaceIdOf(user);
+  const limit = parseIntClamped(limitRaw, 10, 1, 50);
+  const like = `%${escapeLike(query)}%`;
+
+  const [cardsRes, docsRes, opsRes, standardsRes, messagesRes, projectsRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT id, title, status, priority, assignee, project_id, updated_at
+         FROM cards
+        WHERE workspace_id = ?
+          AND (title LIKE ? ESCAPE '\\' OR COALESCE(description, '') LIKE ? ESCAPE '\\' OR COALESCE(labels, '') LIKE ? ESCAPE '\\')
+        ORDER BY updated_at DESC
+        LIMIT ?`,
+    )
+      .bind(ws, like, like, like, limit)
+      .all<Record<string, unknown>>(),
+    listDocuments(env, user, { q: query, limit }),
+    env.DB.prepare(
+      `SELECT seq, id, type, source, payload, resolves, received_at
+         FROM ops_events
+        WHERE workspace_id = ?
+          AND (type LIKE ? ESCAPE '\\' OR payload LIKE ? ESCAPE '\\' OR COALESCE(source, '') LIKE ? ESCAPE '\\')
+        ORDER BY seq DESC
+        LIMIT ?`,
+    )
+      .bind(ws, like, like, like, limit)
+      .all<OpsEventRow>(),
+    listStandards(env, user, query, limit),
+    env.DB.prepare(
+      `SELECT seq, id, thread_id, card_id, from_handle, to_handle, command, body, status, created_at, updated_at
+         FROM messages
+        WHERE workspace_id = ?
+          AND (body LIKE ? ESCAPE '\\' OR from_handle LIKE ? ESCAPE '\\' OR to_handle LIKE ? ESCAPE '\\' OR COALESCE(thread_id, '') LIKE ? ESCAPE '\\')
+        ORDER BY seq DESC
+        LIMIT ?`,
+    )
+      .bind(ws, like, like, like, like, limit)
+      .all<MessageRecord>(),
+    env.DB.prepare(
+      `SELECT id, slug, name, repo, description, status, color, updated_at
+         FROM projects
+        WHERE workspace_id = ?
+          AND (name LIKE ? ESCAPE '\\' OR slug LIKE ? ESCAPE '\\' OR COALESCE(repo, '') LIKE ? ESCAPE '\\' OR COALESCE(description, '') LIKE ? ESCAPE '\\')
+        ORDER BY updated_at DESC
+        LIMIT ?`,
+    )
+      .bind(ws, like, like, like, like, limit)
+      .all<Record<string, unknown>>(),
+  ]);
+
+  const cards = cardsRes.results ?? [];
+  const opsEvents = (opsRes.results ?? []).map((r) => normalizeOpsRow(r, new Set()));
+  const messages = messagesRes.results ?? [];
+  const projects = projectsRes.results ?? [];
+
+  return {
+    query,
+    cards,
+    documents: docsRes,
+    ops_events: opsEvents,
+    standards: standardsRes,
+    messages,
+    projects,
+    total: cards.length + docsRes.length + opsEvents.length + standardsRes.length + messages.length + projects.length,
+  };
 }
 
 // ---------- Summary & Live Snapshot ----------
@@ -5026,6 +5353,48 @@ export async function handleApiRequest(request: Request, env: Env, user: AuthUse
       return jsonResponse({ error: "Method not allowed" }, 405);
     }
 
+    // Messages (two-way agent bus)
+    if (path === "/v1/messages") {
+      if (method === "GET") {
+        const unreadParam = url.searchParams.get("unread_only");
+        const data = await listMessages(env, user, {
+          toHandle: url.searchParams.get("to_handle") ?? undefined,
+          fromHandle: url.searchParams.get("from_handle") ?? undefined,
+          threadId: url.searchParams.get("thread_id") ?? undefined,
+          cardId: url.searchParams.get("card_id") ?? undefined,
+          unreadOnly: unreadParam === "1" || unreadParam === "true",
+          sinceSeq: url.searchParams.get("since_seq") ?? undefined,
+          limit: url.searchParams.get("limit") ?? undefined,
+        });
+        return jsonResponse(data);
+      }
+      if (method === "POST") {
+        const body = await readJsonBody(request);
+        const message = await postMessage(env, user, body);
+        return jsonResponse(
+          {
+            ok: true,
+            id: message.id,
+            seq: message.seq,
+            thread_id: message.thread_id,
+            from_handle: message.from_handle,
+            to_handle: message.to_handle,
+            status: message.status,
+            created_at: message.created_at,
+            message,
+          },
+          201,
+        );
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    }
+
+    const msgAckMatch = /^\/v1\/messages\/([^/]+)\/ack$/.exec(path);
+    if (msgAckMatch && method === "POST") {
+      const id = decodeURIComponent(msgAckMatch[1]!);
+      return jsonResponse(await ackSingleMessage(env, user, id));
+    }
+
     return jsonResponse({ error: `Route not found: ${method} ${path}` }, 404);
   } catch (err: unknown) {
     if (err instanceof ApiError) {
@@ -5063,10 +5432,40 @@ const TASK_SCHEMA_PROPERTIES = {
   },
 };
 
+const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+
+const WRITE_NON_DESTRUCTIVE_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+
+const WRITE_IDEMPOTENT_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+
+const DESTRUCTIVE_ANNOTATIONS: ToolAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+
 const MCP_TOOLS: readonly ToolDefinition[] = [
   {
     name: "list_documents",
+    title: "List Documents",
     description: "List Shared Brain documents from the live D1 notes table.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5080,7 +5479,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "read_document",
+    title: "Read Document",
     description: "Read a single Shared Brain document by id or slug.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5092,7 +5493,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "save_document",
+    title: "Save Document",
     description: "Create or update a Shared Brain document in D1 (by id or slug).",
+    annotations: WRITE_IDEMPOTENT_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5112,7 +5515,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "delete_document",
+    title: "Delete Document",
     description: "Delete a Shared Brain document by id or slug.",
+    annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5124,7 +5529,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "search_documents",
+    title: "Search Documents",
     description: "Search Shared Brain documents across title, body, slug, category, and tags.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5137,7 +5544,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "read_standards",
+    title: "Read Standards",
     description: "Read active team standards from D1.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5149,12 +5558,16 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "list_projects",
+    title: "List Projects",
     description: "List tracked projects with live card status counts.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "list_company_tasks",
+    title: "List Company Tasks",
     description: "List company tasks and companies. Open tasks only unless include_done or stage is set.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5171,7 +5584,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "create_company_task",
+    title: "Create Company Task",
     description: "Create a company task.",
+    annotations: WRITE_NON_DESTRUCTIVE_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: TASK_SCHEMA_PROPERTIES,
@@ -5181,7 +5596,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "update_company_task",
+    title: "Update Company Task",
     description: "Update a company task and optionally append a progress update.",
+    annotations: WRITE_IDEMPOTENT_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5195,7 +5612,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "claim_lease",
+    title: "Claim Card Lease",
     description: "Claim a card lease with optimistic version check (409-equivalent on conflict).",
+    annotations: WRITE_NON_DESTRUCTIVE_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5209,7 +5628,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "dispatch_card",
+    title: "Dispatch Card",
     description: "Dispatch a card into sandbox_runs and transition the card to running.",
+    annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5227,7 +5648,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "list_runs",
+    title: "List Runs",
     description: "List agent/sandbox runs with optional card_id or status filter.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5240,7 +5663,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "list_ops_events",
+    title: "List Ops Events",
     description: "List recent ops events with optional filtering.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5256,7 +5681,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "report_ops_event",
+    title: "Report Ops Event",
     description: "Record an ops event on the live board.",
+    annotations: WRITE_NON_DESTRUCTIVE_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5274,7 +5701,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "post_message",
-    description: "Post an unread message to another handle.",
+    title: "Post Agent Message",
+    description: "Post an unread message to another handle on the BloodBoard agent bus.",
+    annotations: WRITE_NON_DESTRUCTIVE_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5290,8 +5719,81 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
     },
   },
   {
+    name: "read_messages",
+    title: "Read Agent Messages",
+    description: "Read messages from the BloodBoard two-way agent bus scoped to your workspace.",
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      properties: {
+        to_handle: { type: "string" },
+        from_handle: { type: "string" },
+        thread_id: { type: "string" },
+        card_id: { type: "string" },
+        unread_only: { type: "boolean" },
+        since_seq: { type: "integer", minimum: 0 },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "ack_messages",
+    title: "Acknowledge Messages",
+    description: "Mark messages as done by message_ids or thread_id (optionally filtered by to_handle).",
+    annotations: WRITE_IDEMPOTENT_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      properties: {
+        message_ids: { type: "array", items: { type: "string" }, maxItems: 100 },
+        thread_id: { type: "string" },
+        to_handle: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "ask_supervisor",
+    title: "Ask Supervisor",
+    description: "Send a message to @supervisor on the BloodBoard bus and optionally wait for a reply.",
+    annotations: WRITE_NON_DESTRUCTIVE_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      properties: {
+        message: { type: "string" },
+        from_handle: { type: "string" },
+        thread_id: { type: "string" },
+        card_id: { type: "string" },
+        wait_seconds: { type: "integer", minimum: 0, maximum: 20 },
+      },
+      required: ["message"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "ask_agent",
+    title: "Ask Another Agent",
+    description: "Send a message to another agent handle on the BloodBoard bus and optionally wait for a reply.",
+    annotations: WRITE_NON_DESTRUCTIVE_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      properties: {
+        to_handle: { type: "string" },
+        message: { type: "string" },
+        from_handle: { type: "string" },
+        thread_id: { type: "string" },
+        card_id: { type: "string" },
+        wait_seconds: { type: "integer", minimum: 0, maximum: 20 },
+      },
+      required: ["to_handle", "message"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "submit_result",
+    title: "Submit Work Result",
     description: "Submit a result summary for a leased card or an agent run.",
+    annotations: WRITE_NON_DESTRUCTIVE_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5310,7 +5812,9 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "stop_run",
+    title: "Stop Run",
     description: "Stop an active run immediately and release its card lease.",
+    annotations: DESTRUCTIVE_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5322,12 +5826,16 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: "whats_running",
+    title: "Check What Is Running",
     description: "Return live cards in flight/review/blocked, active runs, pending approvals, and unread counts.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "get_factory_summary",
+    title: "Get Factory Summary",
     description: "Return the 6-stage delivery factory metrics and control plane counts.",
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -5336,7 +5844,24 @@ const MCP_TOOLS: readonly ToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "search_workspace",
+    title: "Search Workspace",
+    description: "Search across cards, documents, ops events, standards, messages, and projects in your workspace.",
+    annotations: READ_ONLY_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
 ];
+
+const MCP_TOOLS_BY_NAME = new Map<string, ToolDefinition>(MCP_TOOLS.map((tool) => [tool.name, tool]));
 
 async function invokeMcpTool(
   env: Env,
@@ -5445,7 +5970,43 @@ async function invokeMcpTool(
     }
     case "post_message": {
       const message = await postMessage(env, user, args);
-      return { seq: message.seq, id: message.id, status: message.status };
+      return {
+        ok: true,
+        id: message.id,
+        seq: message.seq,
+        thread_id: message.thread_id,
+        from_handle: message.from_handle,
+        to_handle: message.to_handle,
+        status: message.status,
+        created_at: message.created_at,
+      };
+    }
+    case "read_messages": {
+      return listMessages(env, user, {
+        toHandle: optionalString(args.to_handle, 80) ?? undefined,
+        fromHandle: optionalString(args.from_handle, 80) ?? undefined,
+        threadId: optionalString(args.thread_id, 200) ?? undefined,
+        cardId: optionalString(args.card_id, 200) ?? undefined,
+        unreadOnly: args.unread_only === true,
+        sinceSeq: args.since_seq,
+        limit: args.limit,
+      });
+    }
+    case "ack_messages": {
+      const messageIds = Array.isArray(args.message_ids)
+        ? args.message_ids.filter((item): item is string => typeof item === "string")
+        : undefined;
+      return ackMessages(env, user, {
+        messageIds,
+        threadId: optionalString(args.thread_id, 200) ?? undefined,
+        toHandle: optionalString(args.to_handle, 80) ?? undefined,
+      });
+    }
+    case "ask_supervisor": {
+      return askAgentOrSupervisor(env, user, args, "@supervisor");
+    }
+    case "ask_agent": {
+      return askAgentOrSupervisor(env, user, args);
     }
     case "submit_result": {
       const summary = optionalString(args.summary, 16_000);
@@ -5468,6 +6029,9 @@ async function invokeMcpTool(
     }
     case "get_factory_summary": {
       return { summary: await computeSummary(env, user, args.window_hours) };
+    }
+    case "search_workspace": {
+      return searchWorkspace(env, user, args.query, args.limit);
     }
     default:
       throw new ApiError(400, "unknown_tool", `Unknown tool: ${name || "(missing)"}`);
@@ -5501,9 +6065,9 @@ async function dispatchRpc(req: RpcRequest, env: Env, user: AuthUser): Promise<R
         tools: { listChanged: false },
         resources: { subscribe: false, listChanged: false },
       },
-      serverInfo: { name: "bloodboard-edge", version: "0.1.0" },
+      serverInfo: { name: "bloodboard", version: "0.2.0" },
       instructions:
-        "Bloodboard Control Plane connected to live D1 database `snxwboard`. Use whats_running and list_documents before editing repos or Shared Brain docs.",
+        "BloodBoard by SnxwFairies MCP Control Plane. Use whats_running, search_workspace, and read_messages to inspect live state. Message @supervisor via ask_supervisor or post_message, and fetch replies with read_messages.",
     });
   }
   if (req.method === "ping") return rpcOk(id, {});
@@ -5536,6 +6100,16 @@ async function dispatchRpc(req: RpcRequest, env: Env, user: AuthUser): Promise<R
     const params = isRecord(req.params) ? req.params : {};
     const name = asString(params.name);
     const args = isRecord(params.arguments) ? params.arguments : {};
+    const toolDef = MCP_TOOLS_BY_NAME.get(name);
+    if (user.mcpScopes && toolDef && !toolDef.annotations.readOnlyHint && !user.mcpScopes.includes("mcp:write")) {
+      return rpcErr(
+        id,
+        -32003,
+        "Insufficient scope: mcp:write required",
+        { status: 403, required_scope: "mcp:write" },
+        403,
+      );
+    }
     try {
       const result = await invokeMcpTool(env, user, name, args);
       return rpcOk(id, {

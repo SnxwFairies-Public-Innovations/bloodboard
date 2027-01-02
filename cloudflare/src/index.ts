@@ -1,5 +1,7 @@
 import { authenticateRequest, getProvidersStatus, handleAuthRequest } from './auth';
 import { type Env, handleApiRequest, handleMcpRequest } from './d1-mcp';
+import { handleLegalRequest } from './legal';
+import { handleMcpOAuthRequest, handleOAuthDiscovery } from './mcp_oauth';
 import { renderAppHtml } from './ui';
 
 const BASE_SECURITY_HEADERS: Record<string, string> = {
@@ -62,7 +64,10 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function unauthorizedJson(realm: string): Response {
+function unauthorizedJson(realm: string, resourceMetadataUrl?: string): Response {
+  const challenge = resourceMetadataUrl
+    ? `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}"`
+    : `Bearer realm="${realm}"`;
   return new Response(
     JSON.stringify({
       error: 'unauthorized',
@@ -73,7 +78,7 @@ function unauthorizedJson(realm: string): Response {
       headers: {
         ...BASE_SECURITY_HEADERS,
         'Content-Type': 'application/json; charset=utf-8',
-        'WWW-Authenticate': `Bearer realm="${realm}"`,
+        'WWW-Authenticate': challenge,
       },
     },
   );
@@ -126,6 +131,24 @@ const worker: ExportedHandler<Env> = {
         });
       }
 
+      const discovery = handleOAuthDiscovery(request);
+      if (discovery) {
+        return discovery;
+      }
+
+      if (pathname === '/oauth/mcp' || pathname.startsWith('/oauth/mcp/')) {
+        const normalizedOAuthPath = pathname.replace(/\/+$/, '');
+        if (
+          normalizedOAuthPath === '/oauth/mcp/register' ||
+          normalizedOAuthPath === '/oauth/mcp/authorize' ||
+          normalizedOAuthPath === '/oauth/mcp/token'
+        ) {
+          const limited = checkAuthRateLimit(request);
+          if (limited) return limited;
+        }
+        return await handleMcpOAuthRequest(request, env);
+      }
+
       if (pathname === '/auth' || pathname.startsWith('/auth/')) {
         if (pathname !== '/auth/me') {
           const limited = checkAuthRateLimit(request);
@@ -137,7 +160,10 @@ const worker: ExportedHandler<Env> = {
       if (pathname === '/mcp' || pathname === '/mcp/') {
         const user = await authenticateRequest(request, env);
         if (!user) {
-          return unauthorizedJson('bloodboard-mcp');
+          return unauthorizedJson(
+            'bloodboard',
+            `${url.origin}/.well-known/oauth-protected-resource`,
+          );
         }
         return await handleMcpRequest(request, env, user);
       }
@@ -148,6 +174,11 @@ const worker: ExportedHandler<Env> = {
           return unauthorizedJson('bloodboard-api');
         }
         return await handleApiRequest(request, env, user);
+      }
+
+      const legal = handleLegalRequest(request);
+      if (legal) {
+        return legal;
       }
 
       if ((method === 'GET' || method === 'HEAD') && isSpaRoute(pathname)) {

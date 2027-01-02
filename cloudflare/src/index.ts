@@ -3,6 +3,7 @@ import { type Env, handleApiRequest, handleMcpRequest } from './d1-mcp';
 import { handleLegalRequest } from './legal';
 import { handleMcpOAuthRequest, handleOAuthDiscovery } from './mcp_oauth';
 import { renderAppHtml } from './ui';
+import { trimTrailingChar } from './string-trim';
 
 const BASE_SECURITY_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',
@@ -137,7 +138,7 @@ const worker: ExportedHandler<Env> = {
       }
 
       if (pathname === '/oauth/mcp' || pathname.startsWith('/oauth/mcp/')) {
-        const normalizedOAuthPath = pathname.replace(/\/+$/, '');
+        const normalizedOAuthPath = trimTrailingChar(pathname, '/');
         if (
           normalizedOAuthPath === '/oauth/mcp/register' ||
           normalizedOAuthPath === '/oauth/mcp/authorize' ||

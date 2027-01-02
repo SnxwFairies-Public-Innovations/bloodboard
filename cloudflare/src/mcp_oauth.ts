@@ -168,7 +168,31 @@ function oauthError(
   return oauthJson({ error, error_description: description }, status, extraHeaders);
 }
 
-function htmlResponse(html: string, status = 200, setCookies?: string[]): Response {
+function normalizeAllowedFormActionOrigin(raw?: string): string | null {
+  if (!raw || /[\s;]/.test(raw)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.origin === 'null' || parsed.username || parsed.password) {
+    return null;
+  }
+  if (/[\s;]/.test(parsed.origin)) return null;
+  return parsed.origin;
+}
+
+function htmlResponse(
+  html: string,
+  status = 200,
+  setCookies?: string[],
+  allowedFormActionOrigin?: string,
+): Response {
+  const safeFormActionOrigin = normalizeAllowedFormActionOrigin(allowedFormActionOrigin);
+  const formAction = safeFormActionOrigin
+    ? `form-action 'self' https://github.com https://accounts.google.com https://vercel.com ${safeFormActionOrigin}`
+    : "form-action 'self' https://github.com https://accounts.google.com https://vercel.com";
   const headers = new Headers({
     'Cache-Control': 'no-store',
     'Pragma': 'no-cache',
@@ -178,7 +202,7 @@ function htmlResponse(html: string, status = 200, setCookies?: string[]): Respon
     'X-Frame-Options': 'DENY',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
     'Content-Security-Policy':
-      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://github.com https://accounts.google.com https://vercel.com",
+      `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; ${formAction}`,
   });
   if (setCookies) {
     for (const cookie of setCookies) {
@@ -712,11 +736,22 @@ async function beginConsentResponse(
     ? await signToken(pending, secret, OAUTH_REQ_SIGNING_PREFIX)
     : null;
   const cookies = signedPending ? [buildPendingCookie(signedPending)] : undefined;
+  const redirectOrigin = normalizeAllowedFormActionOrigin(pending.redirectUri) ?? undefined;
   const sessionUser = await authenticateSessionCookie(request, env);
   if (sessionUser) {
-    return htmlResponse(renderConsentView(pending, sessionUser, errorText), errorText ? errorStatus : 200, cookies);
+    return htmlResponse(
+      renderConsentView(pending, sessionUser, errorText),
+      errorText ? errorStatus : 200,
+      cookies,
+      redirectOrigin,
+    );
   }
-  return htmlResponse(renderSignInView(pending, env, errorText), errorText ? errorStatus : 200, cookies);
+  return htmlResponse(
+    renderSignInView(pending, env, errorText),
+    errorText ? errorStatus : 200,
+    cookies,
+    redirectOrigin,
+  );
 }
 
 async function handleAuthorizeGet(request: Request, env: McpOAuthEnv): Promise<Response> {

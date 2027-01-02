@@ -675,6 +675,20 @@ test('Full OAuth 2.1 PKCE flow, replay protection, and refresh family revocation
 
   const getAuth = await worker.fetch(new Request(authUrl.toString()), env, {} as ExecutionContext);
   assert.equal(getAuth.status, 200);
+  const csp = getAuth.headers.get('Content-Security-Policy') ?? '';
+  const formActionDirective = csp
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith('form-action '));
+  assert.ok(formActionDirective, 'Expected form-action directive in Content-Security-Policy');
+  const formActionSources = formActionDirective.split(/\s+/).slice(1);
+  assert.deepEqual(formActionSources, [
+    "'self'",
+    'https://github.com',
+    'https://accounts.google.com',
+    'https://vercel.com',
+    'https://claude.ai',
+  ]);
   const reqCookie = extractCookieValue(getAuth.headers.get('Set-Cookie'), 'bb_mcp_oauth_req');
   assert.ok(reqCookie);
   const html = await getAuth.text();

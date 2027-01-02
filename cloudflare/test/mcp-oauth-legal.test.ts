@@ -1069,8 +1069,27 @@ test('Legal pages return 200 with DPDP/trademark disclosures and first-party coo
   assert.equal(supportRes.status, 200);
   const supportHtml = await supportRes.text();
   assert.ok(supportHtml.includes('support@snxwfairies.com'));
-  assert.ok(supportHtml.includes('https://snxwboard.app/mcp'));
-  assert.ok(supportHtml.includes('github.com/SnxwFairies-Public-Innovations/bloodboard/issues'));
+  const endpointMatch = /Hosted MCP Endpoint:\s*<code>([^<]+)<\/code>/.exec(supportHtml);
+  assert.ok(endpointMatch?.[1], 'Expected hosted MCP endpoint inside <code> element');
+  const endpointUrl = new URL(endpointMatch[1]);
+  assert.equal(endpointUrl.origin, 'https://snxwboard.app');
+  assert.equal(endpointUrl.pathname, '/mcp');
+  const hrefMatches = Array.from(supportHtml.matchAll(/href="([^"]+)"/g), (m) => m[1]);
+  const parsedLinks = hrefMatches.flatMap((raw) => {
+    try {
+      return [new URL(raw, 'https://snxwboard.app')];
+    } catch {
+      return [];
+    }
+  });
+  assert.ok(
+    parsedLinks.some(
+      (url) =>
+        url.origin === 'https://github.com' &&
+        url.pathname === '/SnxwFairies-Public-Innovations/bloodboard/issues',
+    ),
+    'Expected exact GitHub issues link in support page',
+  );
 
   // Zero third-party vendor names inside the Your Cookie Choices banner bundle!
   const bundle = renderCookieConsentBundle();
@@ -1100,3 +1119,184 @@ test('Legal pages return 200 with DPDP/trademark disclosures and first-party coo
   assert.ok(appHtml.includes('/terms'));
   assert.ok(appHtml.includes('/support'));
 });
+
+test('POST /oauth/mcp/authorize rejects bb_mcp_ access tokens submitted via api_token fallback', async () => {
+  const db = new MockD1Database();
+  const env = createEnv(db);
+  const redirectUri = 'https://claude.ai/api/mcp/auth_callback';
+
+  const regRes = await worker.fetch(
+    new Request('https://snxwboard.app/oauth/mcp/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: [redirectUri] }),
+    }),
+    env,
+    {} as ExecutionContext,
+  );
+  assert.equal(regRes.status, 201);
+  const client = (await regRes.json()) as { client_id: string };
+
+  const verifier = randomBase64Url(32);
+  const challenge = await computePkceChallenge(verifier);
+  const authUrl = new URL('https://snxwboard.app/oauth/mcp/authorize');
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', client.client_id);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('code_challenge', challenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+  authUrl.searchParams.set('state', 'state-mcp-token-reject');
+  authUrl.searchParams.set('scope', 'mcp:read mcp:write');
+
+  const getAuth = await worker.fetch(new Request(authUrl.toString()), env, {} as ExecutionContext);
+  assert.equal(getAuth.status, 200);
+  const reqCookie = extractCookieValue(getAuth.headers.get('Set-Cookie'), 'bb_mcp_oauth_req');
+  assert.ok(reqCookie);
+  const csrf = extractCsrfFromHtml(await getAuth.text());
+
+  const readOnlyMcpToken = await signMcpAccessToken(
+    {
+      v: 1,
+      typ: 'mcp_access',
+      sub: 'user:readonly',
+      email: 'reader@example.com',
+      name: 'Reader',
+      handle: '@reader',
+      workspaceId: 'workspace',
+      isOwnerWorkspace: true,
+      scope: 'mcp:read',
+      clientId: client.client_id,
+      exp: nowSeconds() + 3600,
+    },
+    'test-session-secret-0123456789abcdef',
+  );
+  const fullScopeMcpToken = await signMcpAccessToken(
+    {
+      v: 1,
+      typ: 'mcp_access',
+      sub: 'user:writer',
+      email: 'writer@example.com',
+      name: 'Writer',
+      handle: '@writer',
+      workspaceId: 'workspace',
+      isOwnerWorkspace: true,
+      scope: 'mcp:read mcp:write',
+      clientId: client.client_id,
+      exp: nowSeconds() + 3600,
+    },
+    'test-session-secret-0123456789abcdef',
+  );
+
+  for (const token of [readOnlyMcpToken, fullScopeMcpToken]) {
+    const postAuth = await worker.fetch(
+      new Request('https://snxwboard.app/oauth/mcp/authorize', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Cookie: reqCookie!,
+        },
+        body: new URLSearchParams({
+          csrf,
+          decision: 'approve',
+          api_token: token,
+        }).toString(),
+      }),
+      env,
+      {} as ExecutionContext,
+    );
+    assert.equal(postAuth.status, 403);
+    assert.equal(postAuth.headers.get('Location'), null);
+    const body = await postAuth.text();
+    assert.match(body, /MCP access tokens cannot be used/i);
+    assert.equal(db.tables.mcp_oauth_codes.length, 0);
+  }
+});
+
+test('Observer identity tokens are read-only on MCP and cannot approve mcp:write OAuth consent', async () => {
+  const db = new MockD1Database();
+  const env = createEnv(db);
+
+  const rawObserverToken = 'snxw_test_observer_token';
+  db.tables.identities.push({
+    id: 'id_observer',
+    handle: 'watcher',
+    email: 'watcher@example.com',
+    display_name: 'Observer Agent',
+    role: 'observer',
+    workspace_id: 'workspace',
+    token_hash: await sha256Hex(rawObserverToken),
+  });
+
+  // Read-only MCP tools succeed
+  const readRes = await rpcCall(env, rawObserverToken, 'tools/call', { name: 'read_messages', arguments: {} });
+  assert.equal(readRes.res.status, 200);
+  assert.equal((readRes.body.result as { isError: boolean }).isError, false);
+
+  const runningRes = await rpcCall(env, rawObserverToken, 'tools/call', { name: 'whats_running', arguments: {} });
+  assert.equal(runningRes.res.status, 200);
+  assert.equal((runningRes.body.result as { isError: boolean }).isError, false);
+
+  // Write MCP tool is rejected with HTTP 403 / JSON-RPC -32003
+  const postRes = await rpcCall(env, rawObserverToken, 'tools/call', {
+    name: 'post_message',
+    arguments: { to_handle: '@supervisor', body: 'Should be blocked' },
+  });
+  assert.equal(postRes.res.status, 403);
+  const err = postRes.body.error as { code: number; message: string };
+  assert.equal(err.code, -32003);
+  assert.match(err.message, /mcp:write/i);
+
+  // Observer token cannot approve an OAuth request that asks for mcp:write
+  const redirectUri = 'https://claude.ai/api/mcp/auth_callback';
+  const regRes = await worker.fetch(
+    new Request('https://snxwboard.app/oauth/mcp/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: [redirectUri] }),
+    }),
+    env,
+    {} as ExecutionContext,
+  );
+  assert.equal(regRes.status, 201);
+  const client = (await regRes.json()) as { client_id: string };
+
+  const verifier = randomBase64Url(32);
+  const challenge = await computePkceChallenge(verifier);
+  const authUrl = new URL('https://snxwboard.app/oauth/mcp/authorize');
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('client_id', client.client_id);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('code_challenge', challenge);
+  authUrl.searchParams.set('code_challenge_method', 'S256');
+  authUrl.searchParams.set('state', 'state-observer-write');
+  authUrl.searchParams.set('scope', 'mcp:read mcp:write');
+
+  const getAuth = await worker.fetch(new Request(authUrl.toString()), env, {} as ExecutionContext);
+  assert.equal(getAuth.status, 200);
+  const reqCookie = extractCookieValue(getAuth.headers.get('Set-Cookie'), 'bb_mcp_oauth_req');
+  assert.ok(reqCookie);
+  const csrf = extractCsrfFromHtml(await getAuth.text());
+
+  const deniedConsent = await worker.fetch(
+    new Request('https://snxwboard.app/oauth/mcp/authorize', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Cookie: reqCookie!,
+      },
+      body: new URLSearchParams({
+        csrf,
+        decision: 'approve',
+        api_token: rawObserverToken,
+      }).toString(),
+    }),
+    env,
+    {} as ExecutionContext,
+  );
+  assert.equal(deniedConsent.status, 403);
+  assert.equal(deniedConsent.headers.get('Location'), null);
+  const consentBody = await deniedConsent.text();
+  assert.match(consentBody, /Insufficient permissions/i);
+  assert.equal(db.tables.mcp_oauth_codes.length, 0);
+});
+

@@ -5,6 +5,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import {
   type AuthEnv,
   type AuthUser,
+  MCP_ACCESS_TOKEN_PREFIX,
   authenticateRequest,
   authenticateSessionCookie,
   computePkceChallenge,
@@ -705,6 +706,7 @@ async function beginConsentResponse(
   secret: string,
   setPendingCookie: boolean,
   errorText?: string,
+  errorStatus = 401,
 ): Promise<Response> {
   const signedPending = setPendingCookie
     ? await signToken(pending, secret, OAUTH_REQ_SIGNING_PREFIX)
@@ -712,9 +714,9 @@ async function beginConsentResponse(
   const cookies = signedPending ? [buildPendingCookie(signedPending)] : undefined;
   const sessionUser = await authenticateSessionCookie(request, env);
   if (sessionUser) {
-    return htmlResponse(renderConsentView(pending, sessionUser, errorText), errorText ? 401 : 200, cookies);
+    return htmlResponse(renderConsentView(pending, sessionUser, errorText), errorText ? errorStatus : 200, cookies);
   }
-  return htmlResponse(renderSignInView(pending, env, errorText), errorText ? 401 : 200, cookies);
+  return htmlResponse(renderSignInView(pending, env, errorText), errorText ? errorStatus : 200, cookies);
 }
 
 async function handleAuthorizeGet(request: Request, env: McpOAuthEnv): Promise<Response> {
@@ -927,6 +929,17 @@ async function handleAuthorizePost(request: Request, env: McpOAuthEnv): Promise<
   if (!user) {
     const apiToken = asNonEmptyString(form.api_token);
     if (apiToken) {
+      if (apiToken.startsWith(MCP_ACCESS_TOKEN_PREFIX)) {
+        return beginConsentResponse(
+          request,
+          env,
+          decoded,
+          secret,
+          false,
+          'MCP access tokens cannot be used to authorize new OAuth grants.',
+          403,
+        );
+      }
       const synthetic = new Request(request.url, {
         headers: { Authorization: `Bearer ${apiToken}` },
       });
@@ -942,6 +955,26 @@ async function handleAuthorizePost(request: Request, env: McpOAuthEnv): Promise<
         'Authentication failed. Please sign in or provide a valid API key.',
       );
     }
+  }
+
+  // Prevent scope/privilege escalation: observer identities or scoped tokens cannot mint broader OAuth grants.
+  const requestedScopes = decoded.scope.split(/\s+/).filter(Boolean);
+  const isObserver = user.role?.toLowerCase() === 'observer';
+  const missingScopes = requestedScopes.filter(
+    (s) =>
+      (isObserver && s !== 'mcp:read') ||
+      (user.mcpScopes !== undefined && !user.mcpScopes.includes(s)),
+  );
+  if (missingScopes.length > 0) {
+    return beginConsentResponse(
+      request,
+      env,
+      decoded,
+      secret,
+      false,
+      `Insufficient permissions to authorize requested scope(s): ${missingScopes.join(', ')}.`,
+      403,
+    );
   }
 
   const consumed = await env.DB.prepare(

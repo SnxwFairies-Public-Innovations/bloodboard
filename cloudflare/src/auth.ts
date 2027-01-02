@@ -1190,7 +1190,7 @@ async function lookupPersonalApiKey(
     const msg = err instanceof Error ? err.message : String(err);
     // Gracefully handle missing bb_api_keys table before first creation; never fail open.
     if (!msg.toLowerCase().includes('no such table')) {
-      console.error('bb_api_keys lookup error:', msg);
+      console.error('bb_api_keys lookup failed');
     }
     return null;
   }
@@ -1309,12 +1309,17 @@ async function lookupIdentityByTokenHash(
     };
     if (handle) user.handle = handle;
     const role = asNonEmptyString(row.role);
-    if (role) user.role = role;
+    if (role) {
+      user.role = role;
+      if (role.toLowerCase() === 'observer') {
+        user.mcpScopes = ['mcp:read'];
+      }
+    }
     return user;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!msg.toLowerCase().includes('no such table')) {
-      console.error('identities lookup error:', msg);
+      console.error('identities lookup failed');
     }
     return null;
   }

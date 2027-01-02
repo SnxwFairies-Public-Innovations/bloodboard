@@ -775,7 +775,7 @@ async function ensureWorkspaceRow(db: D1Database, user: AuthUser): Promise<void>
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     if (!msg.toLowerCase().includes("no such table")) {
-      console.error("ensureWorkspaceRow failed", ws, msg);
+      console.error("ensureWorkspaceRow failed");
     }
   }
 }
